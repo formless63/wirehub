@@ -6,7 +6,8 @@
  *
  * - **runs**: every wire segment as a straight line of its true `lengthMm`;
  *   the trunk first, then each breakout's legs fanned out from the breakout
- *   point at a fixed branch step;
+ *   point at a fixed branch step; a run spliced onto another run's end starts
+ *   at that end, and turns back along that run where a connector is on the end;
  * - **pegs**: a numbered fixture point at every free end and at every breakout;
  * - **connectors**: a glyph at each free end naming what the end lands on;
  * - **molds**: a glyph at each breakout, named after its mechanical part;
@@ -87,6 +88,12 @@ export interface FormboardRun {
   /** angle against the run it branches from (absent for a root run) */
   branchDeg?: number;
   parent?: string;
+  /**
+   * `right`: the dimension line sits to the right of the direction of travel, not the left. Set
+   * on a lead that turns back along the run it is spliced onto when that run is on its left, so
+   * the dimension stays clear of the run and of the run's own dimension.
+   */
+  dimensionSide?: 'right';
   /** carries only part of its stock (a breakout run) */
   scoped: boolean;
 }
@@ -194,6 +201,41 @@ function joinedAt(design: CableDesign, db: Db, segment: string, end: End): Formb
   return out;
 }
 
+/**
+ * The runs spliced onto each run end, by `segment/end` of the end they hang on. A segment end is
+ * spliced onto other runs' ends when every joint made at it lands on the end of another segment
+ * and none on a connector, board or component, and no end involved is in a breakout. Leads are
+ * listed in segment order, end `a` before end `b`.
+ */
+function splicedLeads(design: CableDesign): Map<string, { segment: string; end: End }[]> {
+  const segments = new Set(design.instances.segments.map((s) => s.id));
+  type Party = { instance: string; end?: End };
+  const isRunEnd = (t: Party): t is { instance: string; end: End } => t.end !== undefined && segments.has(t.instance);
+  // what each run end is joined to: the other parties of every joint made at it
+  const parties = new Map<string, Party[]>();
+  for (const joint of design.joints) {
+    const all: Party[] = [joint.a, joint.b, ...(joint.through === undefined ? [] : [joint.through])];
+    all.forEach((near, index) => {
+      if (!isRunEnd(near)) return;
+      const key = `${near.instance}/${near.end}`;
+      const far = all.filter((t, i) => i !== index && !(t.instance === near.instance && t.end === near.end));
+      parties.set(key, [...(parties.get(key) ?? []), ...far]);
+    });
+  }
+  const out = new Map<string, { segment: string; end: End }[]>();
+  for (const segment of design.instances.segments) {
+    for (const end of ['a', 'b'] as const) {
+      const far = parties.get(`${segment.id}/${end}`) ?? [];
+      if (far.length === 0 || breakoutAt(design, segment.id, end) !== undefined) continue;
+      if (!far.every((t) => isRunEnd(t) && t.instance !== segment.id && breakoutAt(design, t.instance, t.end) === undefined)) continue;
+      for (const key of [...new Set(far.map((t) => `${t.instance}/${t.end}`))].sort(compareStrings)) {
+        out.set(key, [...(out.get(key) ?? []), { segment: segment.id, end }]);
+      }
+    }
+  }
+  return out;
+}
+
 /** "Heat-shrink sleeve 6 mm, 40 mm long" is a sleeve of 40 mm; a part that names no length gets the nominal glyph. */
 function wrapKind(label: string): 'sleeve' | 'tape' | undefined {
   if (/\btape\b/i.test(label)) return 'tape';
@@ -226,6 +268,25 @@ export function deriveFormboard(given: CableDesign, givenDb: Db, options: Formbo
   const pegSpots: { at: BoardPoint; kind: 'end' | 'breakout'; note: string }[] = [];
   const placed = new Set<string>();
   const covered = new Set(suppliedEnds(design, db).flatMap((s) => [...s.covers]));
+  // runs spliced onto a run's end start there; `hung` holds the lead ends already placed that way
+  const leads = splicedLeads(design);
+  const hung = new Set<string>();
+  /** every lead spliced in at one run end: those on the end itself, then those on a lead's end there */
+  const splicedAt = (key: string): { segment: string; end: End }[] => {
+    const seen = new Set([key]);
+    const found: { segment: string; end: End }[] = [];
+    const queue = [key];
+    for (let at = queue.shift(); at !== undefined; at = queue.shift()) {
+      for (const lead of leads.get(at) ?? []) {
+        const own = `${lead.segment}/${lead.end}`;
+        if (seen.has(own)) continue;
+        seen.add(own);
+        found.push(lead);
+        queue.push(own);
+      }
+    }
+    return found;
+  };
 
   const point = (from: BoardPoint, angleDeg: number, length: number): BoardPoint => ({
     x: from.x + length * Math.cos(rad(angleDeg)),
@@ -243,7 +304,7 @@ export function deriveFormboard(given: CableDesign, givenDb: Db, options: Formbo
     });
   };
 
-  const place = (id: string, fromEnd: End, from: BoardPoint, angleDeg: number, parent: string | undefined, branchDeg: number | undefined): void => {
+  const place = (id: string, fromEnd: End, from: BoardPoint, angleDeg: number, parent: string | undefined, branchDeg: number | undefined, dimensionSide?: 'right'): void => {
     const segment = byId.get(id);
     if (segment === undefined || placed.has(id)) return;
     placed.add(id);
@@ -264,16 +325,30 @@ export function deriveFormboard(given: CableDesign, givenDb: Db, options: Formbo
       angleDeg,
       ...(branchDeg === undefined ? {} : { branchDeg }),
       ...(parent === undefined ? {} : { parent }),
+      ...(dimensionSide === undefined ? {} : { dimensionSide }),
       scoped: segment.scope !== undefined,
     });
-    for (const [end, at, outward] of [
-      [fromEnd, from, angleDeg + 180],
-      [other(fromEnd), to, angleDeg],
+    const splices: (() => void)[] = [];
+    for (const [end, at, outward, inward] of [
+      [fromEnd, from, angleDeg + 180, angleDeg],
+      [other(fromEnd), to, angleDeg, angleDeg + 180],
     ] as const) {
       const here = breakoutAt(design, id, end);
       if (here === undefined) {
-        termini.push({ segment: id, end, at: { ...at }, angleDeg: outward, joined: joinedAt(design, db, id, end) });
+        // the end this run hangs from is the other run's end: that run's peg and connector stand there
+        if (hung.has(`${id}/${end}`)) continue;
+        const waiting = splicedAt(`${id}/${end}`).filter((lead) => !placed.has(lead.segment));
+        const terminus: FormboardTerminus = { segment: id, end, at: { ...at }, angleDeg: outward, joined: joinedAt(design, db, id, end) };
+        // an end that carries only a splice is not open: it gets no connector glyph, unless no lead ends up here
+        const bare = terminus.joined.length === 0 && waiting.length > 0;
+        if (!bare) termini.push(terminus);
         pegSpots.push({ at: { ...at }, kind: 'end', note: `${id} ${endName(end)}` });
+        if (waiting.length > 0) {
+          splices.push(() => {
+            const count = hang(waiting, at, terminus.joined.length === 0 ? { outward } : { inward }, end === fromEnd ? -1 : 1, id);
+            if (bare && count === 0) termini.push(terminus);
+          });
+        }
       } else if (end === other(fromEnd)) {
         const moldInstance = here.breakout.mould === undefined ? undefined : (design.instances.mechanical ?? []).find((m) => m.id === here.breakout.mould);
         const moldLabel = moldInstance === undefined ? undefined : findMechanical(db, moldInstance.def)?.label;
@@ -288,10 +363,41 @@ export function deriveFormboard(given: CableDesign, givenDb: Db, options: Formbo
         fan(here.breakout.id, { segment: id, end }, at, angleDeg, id);
       }
     }
+    for (const splice of splices) splice();
   };
 
-  // the components of the design, trunk's first, each laid out below the one before
-  const order = [...segments.filter((s) => s.id === trunk?.id), ...segments.filter((s) => s.id !== trunk?.id)];
+  /**
+   * Start the runs spliced onto a run's end at that end, and say how many were. A connector there
+   * keeps the axis and the board beyond it, so the leads turn back along the run (`inward`), into
+   * the harness, one branch step apart to one side of it (the same side at either end). An end
+   * that carries nothing else sends its first lead straight on (`outward`), as a breakout's only
+   * leg goes, and any others a step apart to that same side.
+   */
+  const hang = (
+    waiting: readonly { segment: string; end: End }[],
+    at: BoardPoint,
+    axis: { inward: number } | { outward: number },
+    side: 1 | -1,
+    parent: string,
+  ): number => {
+    let count = 0;
+    for (const lead of waiting) {
+      if (placed.has(lead.segment)) continue;
+      hung.add(`${lead.segment}/${lead.end}`);
+      // seen from the joint, the side that is clockwise of the way out is anticlockwise of the way back
+      const back = 'inward' in axis;
+      const branch = back ? -side * BRANCH_STEP_DEG * (count + 1) : side * BRANCH_STEP_DEG * count;
+      // a lead turned clockwise off the run has the run on its left, where its dimension would lie
+      place(lead.segment, lead.end, at, (back ? axis.inward : axis.outward) + branch, parent, branch, back && branch > 0 ? 'right' : undefined);
+      count += 1;
+    }
+    return count;
+  };
+
+  // a run spliced onto another run's end is left to that run, and only heads a tree when none placed it
+  const spliced = new Set([...leads.values()].flatMap((list) => list.map((lead) => lead.segment)));
+  const rest = segments.filter((s) => s.id !== trunk?.id);
+  const order = [...segments.filter((s) => s.id === trunk?.id), ...rest.filter((s) => !spliced.has(s.id)), ...rest.filter((s) => spliced.has(s.id))];
   let nextY = 0;
   let first = true;
   const extent = (): number => runs.reduce((m, r) => Math.max(m, r.from.y, r.to.y), 0);
@@ -512,8 +618,13 @@ interface RunGeometry {
   flat: number;
 }
 
-/** The dimension line sits this far (paper mm) to the left of the direction of travel. */
+/** The dimension line sits this far (paper mm) to the left of the direction of travel (the right, for a run that says so). */
 const DIMENSION_OFFSET = 7;
+
+/** The unit normal towards a run's dimension line, given the run's unit direction. */
+function dimensionNormal(run: FormboardRun, ux: number, uy: number): [number, number] {
+  return run.dimensionSide === 'right' ? [-uy, ux] : [uy, -ux];
+}
 
 function runGeometry(run: FormboardRun, frame: Frame): RunGeometry {
   const x1 = frame.x(run.from.x);
@@ -523,8 +634,7 @@ function runGeometry(run: FormboardRun, frame: Frame): RunGeometry {
   const ang = rad(run.angleDeg);
   const ux = Math.cos(ang);
   const uy = Math.sin(ang);
-  const nx = uy;
-  const ny = -ux;
+  const [nx, ny] = dimensionNormal(run, ux, uy);
   return {
     x1,
     y1,
@@ -800,9 +910,8 @@ function drawBoard(board: Formboard, frame: Frame, compact = false, sink?: { occ
     const ang = rad(run.angleDeg);
     const ux = Math.cos(ang);
     const uy = Math.sin(ang);
-    // the dimension line sits 7 mm of paper to the left of the direction of travel
-    const nx = uy;
-    const ny = -ux;
+    // the dimension line sits 7 mm of paper to the left of the direction of travel, unless the run says the right
+    const [nx, ny] = dimensionNormal(run, ux, uy);
     const off = 7;
     const dx1 = x1 + nx * off;
     const dy1 = y1 + ny * off;

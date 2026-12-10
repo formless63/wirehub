@@ -222,6 +222,208 @@ describe('more than two legs, nested breakouts, missing lengths, sleeves', () =>
   });
 });
 
+describe('a lead spliced onto a run at its end (joints, no breakout)', () => {
+  // a 600 mm trunk between two terminal blocks, and a 150 mm 2-wire lead spliced onto the first
+  // pair at the trunk's end a, running to a 2-pin plug
+  const spliced = (): CableDesign => ({
+    schemaVersion: 4,
+    id: 'spliced-lead',
+    label: 'Trunk with a lead spliced on at one end',
+    src: 'synthetic example',
+    instances: {
+      connectors: [
+        { id: 'j1', def: 'terminal-block-4' },
+        { id: 'j2', def: 'terminal-block-4' },
+        { id: 'j3', def: 'jst-xh-2-dc' },
+      ],
+      segments: [
+        { id: 'w1', def: 'shielded-2pair-24awg', lengthMm: 600 },
+        { id: 'w2', def: 'dc-2core-24awg', lengthMm: 150 },
+      ],
+      components: [],
+      pcbas: [],
+    },
+    joints: [
+      ...(['pair-1.a', 'pair-1.b', 'pair-2.a', 'pair-2.b'] as const).flatMap((terminal, i) => [
+        { a: { instance: 'j1', terminal: String(i + 1) }, b: { instance: 'w1', terminal, end: 'a' as const } },
+        { a: { instance: 'w1', terminal, end: 'b' as const }, b: { instance: 'j2', terminal: String(i + 1) } },
+      ]),
+      { a: { instance: 'w1', terminal: 'pair-1.a', end: 'a' }, b: { instance: 'w2', terminal: 'red', end: 'a' } },
+      { a: { instance: 'w1', terminal: 'pair-1.b', end: 'a' }, b: { instance: 'w2', terminal: 'black', end: 'a' } },
+      { a: { instance: 'w2', terminal: 'red', end: 'b' }, b: { instance: 'j3', terminal: '1' } },
+      { a: { instance: 'w2', terminal: 'black', end: 'b' }, b: { instance: 'j3', terminal: '2' } },
+    ],
+  });
+  const board = deriveFormboard(spliced(), db);
+  const run = (id: string) => board.runs.find((r) => r.segment === id);
+
+  it('starts the lead at the trunk end it is spliced onto and turns it back along the trunk, one branch step off', () => {
+    expect(board.runs.map((r) => r.segment)).toEqual(['w1', 'w2']);
+    expect(run('w2')?.from).toEqual(run('w1')?.from);
+    expect(run('w2')?.fromEnd).toBe('a');
+    expect(run('w2')?.parent).toBe('w1');
+    // the connector on the trunk's end a keeps the board beyond it: the lead runs the trunk's way (0 degrees), below it
+    expect(run('w2')?.branchDeg).toBe(BRANCH_STEP_DEG);
+    expect(run('w2')?.angleDeg).toBe(BRANCH_STEP_DEG);
+    expect(run('w2')?.to.y).toBeGreaterThan(run('w1')?.from.y ?? 0);
+  });
+
+  it("lands the lead's connector beside the trunk, not past its end", () => {
+    const x = run('w2')?.to.x ?? 0;
+    expect(x).toBeGreaterThan(run('w1')?.from.x ?? 0);
+    expect(x).toBeLessThan(run('w1')?.to.x ?? 0);
+    expect(board.termini.find((t) => t.segment === 'w2')?.angleDeg).toBe(BRANCH_STEP_DEG);
+  });
+
+  it("keeps the lead's dimension line on its outer side, clear of the trunk and the trunk's dimension", () => {
+    expect(run('w1')?.dimensionSide).toBeUndefined();
+    expect(run('w2')?.dimensionSide).toBe('right');
+    let checked = 0;
+    for (const page of formboardSvgPages(board, { scale: 0.5 })) {
+      const trunkY = Number(/data-run="w1" x1="[^"]*" y1="([^"]*)"/.exec(page)?.[1]);
+      const lines = [.../<g data-dimension="w2"[^>]*>(.*?)<\/g>/.exec(page)?.[1]?.matchAll(/y1="([^"]*)" x2="[^"]*" y2="([^"]*)"/g) ?? []];
+      if (Number.isNaN(trunkY) || lines.length === 0) continue;
+      // every stroke of the lead's dimension (line, extension lines, arrowheads) is below the trunk
+      for (const [, y1, y2] of lines) expect(Math.min(Number(y1), Number(y2))).toBeGreaterThan(trunkY);
+      checked += lines.length;
+    }
+    expect(checked).toBeGreaterThanOrEqual(5);
+  });
+
+  it('dimensions the lead from that point, at its true length', () => {
+    const lead = run('w2');
+    expect(lead?.lengthMm).toBe(150);
+    expect(dist(lead?.from ?? { x: 0, y: 0 }, lead?.to ?? { x: 0, y: 0 })).toBeCloseTo(150, 1);
+    expect(formboardSvg(board, 0)).toContain('150 mm');
+    expect(formboardSvg(board, 0)).toContain(`150 mm · +${BRANCH_STEP_DEG}° from w1`);
+  });
+
+  it('prints no separate-run note and no open end for it', () => {
+    expect(board.notes.join(' ')).not.toContain('separate run');
+    // the trunk's two connectors and the lead's plug: the spliced end has no glyph and no peg of its own
+    expect(board.termini.map((t) => [t.segment, t.end, t.joined.map((j) => j.id)])).toEqual([
+      ['w1', 'a', ['j1']],
+      ['w1', 'b', ['j2']],
+      ['w2', 'b', ['j3']],
+    ]);
+    expect(board.pegs.map((p) => p.note)).toEqual(['w1 source end', 'w1 destination end', 'w2 destination end']);
+    for (const page of formboardSvgPages(board, { scale: 0.5 })) expect(page).not.toMatch(/open end|>open</);
+  });
+
+  it('turns back along the trunk on the same side of it at its far end', () => {
+    const design = spliced();
+    for (const joint of design.joints) {
+      for (const t of [joint.a, joint.b]) if (t.instance === 'w1' && (joint.a.instance === 'w2' || joint.b.instance === 'w2')) t.end = 'b';
+    }
+    const far = deriveFormboard(design, db);
+    const lead = far.runs.find((r) => r.segment === 'w2');
+    const trunk = far.runs.find((r) => r.segment === 'w1');
+    expect(lead?.from).toEqual(trunk?.to);
+    // seen from the far end the trunk runs back at 180 degrees: the lead is a step off that, still below
+    expect(lead?.branchDeg).toBe(-BRANCH_STEP_DEG);
+    expect(lead?.angleDeg).toBe(180 - BRANCH_STEP_DEG);
+    expect(lead?.to.y).toBeGreaterThan(trunk?.to.y ?? 0);
+    expect(lead?.to.x).toBeLessThan(trunk?.to.x ?? 0);
+    expect(lead?.to.x).toBeGreaterThan(trunk?.from.x ?? 0);
+    // its left is already its outer side there
+    expect(lead?.dimensionSide).toBeUndefined();
+    expect(formboardSvg(far, 0)).toContain(`150 mm · −${BRANCH_STEP_DEG}° from w1`);
+  });
+
+  it('two leads on one end leave a step apart', () => {
+    const design = spliced();
+    design.instances.connectors.push({ id: 'j4', def: 'jst-xh-2-dc' });
+    design.instances.segments.push({ id: 'w3', def: 'dc-2core-24awg', lengthMm: 100 });
+    design.joints.push(
+      { a: { instance: 'w1', terminal: 'pair-2.a', end: 'a' }, b: { instance: 'w3', terminal: 'red', end: 'a' } },
+      { a: { instance: 'w1', terminal: 'pair-2.b', end: 'a' }, b: { instance: 'w3', terminal: 'black', end: 'a' } },
+      { a: { instance: 'w3', terminal: 'red', end: 'b' }, b: { instance: 'j4', terminal: '1' } },
+      { a: { instance: 'w3', terminal: 'black', end: 'b' }, b: { instance: 'j4', terminal: '2' } },
+    );
+    const two = deriveFormboard(design, db);
+    expect(two.runs.filter((r) => r.parent === 'w1').map((r) => [r.segment, r.branchDeg])).toEqual([
+      ['w2', BRANCH_STEP_DEG],
+      ['w3', 2 * BRANCH_STEP_DEG],
+    ]);
+    expect(two.runs.filter((r) => r.parent === 'w1').map((r) => r.angleDeg)).toEqual([BRANCH_STEP_DEG, 2 * BRANCH_STEP_DEG]);
+    expect(two.notes.join(' ')).not.toContain('separate run');
+  });
+
+  it('a lead spliced onto the first lead at the same point takes the next step from the trunk', () => {
+    const design = spliced();
+    design.instances.connectors.push({ id: 'j4', def: 'jst-xh-2-dc' });
+    design.instances.segments.push({ id: 'w3', def: 'dc-2core-24awg', lengthMm: 100 });
+    design.joints.push(
+      { a: { instance: 'w2', terminal: 'red', end: 'a' }, b: { instance: 'w3', terminal: 'red', end: 'a' } },
+      { a: { instance: 'w2', terminal: 'black', end: 'a' }, b: { instance: 'w3', terminal: 'black', end: 'a' } },
+      { a: { instance: 'w3', terminal: 'red', end: 'b' }, b: { instance: 'j4', terminal: '1' } },
+      { a: { instance: 'w3', terminal: 'black', end: 'b' }, b: { instance: 'j4', terminal: '2' } },
+    );
+    const chained = deriveFormboard(design, db);
+    const trunk = chained.runs.find((r) => r.segment === 'w1');
+    expect(chained.runs.filter((r) => r.parent === 'w1').map((r) => [r.segment, r.branchDeg, r.from])).toEqual([
+      ['w2', BRANCH_STEP_DEG, trunk?.from],
+      ['w3', 2 * BRANCH_STEP_DEG, trunk?.from],
+    ]);
+    expect(chained.termini.map((t) => `${t.segment}/${t.end}`)).toEqual(['w1/a', 'w1/b', 'w2/b', 'w3/b']);
+    expect(chained.notes.join(' ')).not.toContain('separate run');
+  });
+
+  it('a run butt-spliced onto an end that carries nothing else runs straight on', () => {
+    const design = spliced();
+    // the trunk's end b lands on no connector: a 200 mm extension is spliced onto its second pair
+    design.joints = design.joints.filter((j) => j.b.instance !== 'j2');
+    design.instances.segments.push({ id: 'w3', def: 'dc-2core-24awg', lengthMm: 200 });
+    design.joints.push(
+      { a: { instance: 'w1', terminal: 'pair-2.a', end: 'b' }, b: { instance: 'w3', terminal: 'red', end: 'a' } },
+      { a: { instance: 'w1', terminal: 'pair-2.b', end: 'b' }, b: { instance: 'w3', terminal: 'black', end: 'a' } },
+      { a: { instance: 'w3', terminal: 'red', end: 'b' }, b: { instance: 'j2', terminal: '1' } },
+      { a: { instance: 'w3', terminal: 'black', end: 'b' }, b: { instance: 'j2', terminal: '2' } },
+    );
+    const inline = deriveFormboard(design, db);
+    const extension = inline.runs.find((r) => r.segment === 'w3');
+    expect(extension?.from).toEqual(inline.runs.find((r) => r.segment === 'w1')?.to);
+    expect(extension?.branchDeg).toBe(0);
+    expect(extension?.angleDeg).toBe(inline.runs.find((r) => r.segment === 'w1')?.angleDeg);
+    expect(extension?.dimensionSide).toBeUndefined();
+    // the splice point keeps its peg, and is not drawn as an open end
+    expect(inline.pegs.map((p) => p.note)).toContain('w1 destination end');
+    expect(inline.termini.some((t) => t.segment === 'w1' && t.end === 'b')).toBe(false);
+  });
+
+  it('a run joined to nothing on the board is still a separate run below it', () => {
+    const design = spliced();
+    design.instances.connectors.push({ id: 'j4', def: 'jst-xh-2-dc' }, { id: 'j5', def: 'jst-xh-2-dc' });
+    design.instances.segments.push({ id: 'w3', def: 'dc-2core-24awg', lengthMm: 100 });
+    design.joints.push(
+      { a: { instance: 'j4', terminal: '1' }, b: { instance: 'w3', terminal: 'red', end: 'a' } },
+      { a: { instance: 'j4', terminal: '2' }, b: { instance: 'w3', terminal: 'black', end: 'a' } },
+      { a: { instance: 'w3', terminal: 'red', end: 'b' }, b: { instance: 'j5', terminal: '1' } },
+      { a: { instance: 'w3', terminal: 'black', end: 'b' }, b: { instance: 'j5', terminal: '2' } },
+    );
+    const apart = deriveFormboard(design, db);
+    const loose = apart.runs.find((r) => r.segment === 'w3');
+    expect(loose?.parent).toBeUndefined();
+    expect(loose?.from.y).toBeGreaterThan(Math.max(...apart.runs.filter((r) => r.segment !== 'w3').flatMap((r) => [r.from.y, r.to.y])));
+    expect(apart.notes).toContain('w3 is a separate run, drawn below the main board.');
+    expect(apart.notes.join(' ')).not.toContain('w2 is a separate run');
+  });
+
+  it('a lead whose end also lands on a part is not hung from the run it shares a conductor with', () => {
+    const design = spliced();
+    // the lead's red also lands on a connector at its end a: that end is not only a splice
+    design.instances.connectors.push({ id: 'j4', def: 'jst-xh-2-dc' });
+    design.joints.push({ a: { instance: 'j4', terminal: '1' }, b: { instance: 'w2', terminal: 'red', end: 'a' } });
+    const mixed = deriveFormboard(design, db);
+    expect(mixed.runs.find((r) => r.segment === 'w2')?.parent).toBeUndefined();
+    expect(mixed.notes).toContain('w2 is a separate run, drawn below the main board.');
+  });
+
+  it('is deterministic', () => {
+    expect(formboardSvgPages(deriveFormboard(spliced(), db), { scale: 0.5 })).toEqual(formboardSvgPages(board, { scale: 0.5 }));
+  });
+});
+
 describe.each(listDesignIds())('%s', (id) => {
   const design = loadDesign(id);
   const board = deriveFormboard(design, db);
