@@ -99,6 +99,21 @@ describe('Hub settings', () => {
     expect(sheet).not.toContain('FRACTIONAL');
   });
 
+  it('takes the default drawing remarks, one per line, and every drawing prints them', async () => {
+    mount();
+    fireEvent.change(await screen.findByLabelText('Drawing remarks'), { target: { value: 'Hub remark one.\n\nHub remark two.' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+    await waitFor(() => expect(registeredTitleBlock().remarks).toEqual(['Hub remark one.', 'Hub remark two.']));
+    const stored = await handleWorkbenchRequest({ method: 'GET', path: '/api/settings/branding' }, deps);
+    expect((stored.body as { remarks: string[] }).remarks).toEqual(['Hub remark one.', 'Hub remark two.']);
+    const { renderDrawingSheet } = await import('@wirehub/docs');
+    const { createCatalog, fsCatalogSource } = await import('@wirehub/catalog');
+    const catalog = createCatalog(fsCatalogSource(DATA, 'the catalog'));
+    const sheet = renderDrawingSheet(catalog.loadDesign('dc-led-lead'), catalog.loadDb());
+    expect(sheet.indexOf('Hub remark one.')).toBeGreaterThan(sheet.indexOf('All units 100% QC tested.'));
+    expect(sheet.indexOf('Hub remark two.')).toBeGreaterThan(sheet.indexOf('Hub remark one.'));
+  });
+
   it('sets the paper and the title-block layout every sheet is printed with, from Settings › Documents', async () => {
     // the pieces of the platform Radix pokes that jsdom lacks
     vi.stubGlobal('ResizeObserver', class { observe(): void {} unobserve(): void {} disconnect(): void {} });

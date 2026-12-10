@@ -1377,6 +1377,17 @@ export interface DrawingSheetOptions extends DrawingSvgOptions {
   page?: number;
 }
 
+/**
+ * The sidecar the sheet is derived from: the hub's default remarks (`TitleBlockText.remarks`, registered
+ * by the host) go ahead of the design's own, so both are numbered after the derived ones. With none
+ * registered the sidecar is used as it is.
+ */
+function sheetMeta(meta: DrawingMeta | undefined): DrawingMeta | undefined {
+  const hub = registeredTitleBlock().remarks;
+  if (hub === undefined || hub.length === 0) return meta;
+  return { ...meta, remarks: [...hub, ...(meta?.remarks ?? [])] };
+}
+
 /** The assembly illustration in the drawing's own band: parts never smaller than 0.4:1 (a logo and a ring colour still read in print), never larger than life. */
 export const ASSEMBLY_SCALE = { min: 0.4, max: 1 } as const;
 
@@ -1387,7 +1398,7 @@ export const ASSEMBLY_SCALE = { min: 0.4, max: 1 } as const;
  * sidecar's `assembly` turns it off (`off`) or always gives it its own sheet (`sheet`).
  */
 export function drawingSheetsSvg(design: CableDesign, db: Db, options: DrawingSheetOptions = {}): string[] {
-  const drawing = deriveDrawing(design, db, options.meta);
+  const drawing = deriveDrawing(design, db, sheetMeta(options.meta));
   const svgOptions: DrawingSvgOptions = {
     ...options,
     ...(options.state === undefined && options.meta?.sheet?.status !== undefined ? { state: options.meta.sheet.status } : {}),
@@ -1450,7 +1461,7 @@ export function drawingSheetsSvg(design: CableDesign, db: Db, options: DrawingSh
 export function renderDrawingSheet(design: CableDesign, db: Db, options: DrawingSheetOptions = {}): string {
   const sheets = drawingSheetsSvg(design, db, options);
   if (options.fragment === true) return sheets[Math.min(Math.max(1, options.page ?? 1), sheets.length) - 1]!;
-  const drawing = deriveDrawing(design, db, options.meta);
+  const drawing = deriveDrawing(design, db, sheetMeta(options.meta));
   const svgOptions: DrawingSvgOptions = {
     ...options,
     ...(options.state === undefined && options.meta?.sheet?.status !== undefined ? { state: options.meta.sheet.status } : {}),

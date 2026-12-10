@@ -46,6 +46,46 @@ describe('title-block branding', () => {
   });
 });
 
+describe('the hub default remarks', () => {
+  const HUB = ['Hub remark one.', 'Hub remark two.'];
+  const OWN = { remarks: ['Design remark.'] };
+
+  it('prints them on the drawing after the derived remarks and before the design’s own', () => {
+    const off = registerDrawingArt({ titleBlock: { remarks: HUB } });
+    try {
+      const sheet = renderDrawingSheet(design, db, { meta: OWN });
+      const at = ['All units 100% QC tested.', ...HUB, ...OWN.remarks].map((text) => sheet.indexOf(text));
+      expect(at.every((i) => i >= 0)).toBe(true);
+      expect([...at].sort((a, b) => a - b)).toEqual(at);
+      // with no remarks of its own a design still carries the hub's
+      expect(renderDrawingSheet(design, db)).toContain(HUB[1]);
+    } finally {
+      off();
+    }
+  });
+
+  it('leaves every sheet as it was when none are set', () => {
+    const before = [renderDrawingSheet(design, db), renderDrawingSheet(design, db, { meta: OWN })];
+    const off = registerDrawingArt({ titleBlock: { remarks: [] } });
+    try {
+      expect([renderDrawingSheet(design, db), renderDrawingSheet(design, db, { meta: OWN })]).toEqual(before);
+    } finally {
+      off();
+    }
+    expect(before[0]).not.toContain(HUB[0]);
+  });
+
+  it('the first registration to set any wins, as for the rest of the title block', () => {
+    const offs = [registerDrawingArt({ titleBlock: { remarks: [] } }), registerDrawingArt({ titleBlock: { remarks: ['Module remark.'] } }), registerDrawingArt({ titleBlock: { remarks: HUB } })];
+    try {
+      expect(registeredTitleBlock().remarks).toEqual(['Module remark.']);
+    } finally {
+      offs.forEach((off) => off());
+    }
+    expect(registeredTitleBlock().remarks).toBeUndefined();
+  });
+});
+
 describe('the wire spec file prefix (cs-vzv)', () => {
   const w = { id: 'x', partNumber: 'WIR-00001' } as Parameters<typeof wireSpecFileStem>[0];
 

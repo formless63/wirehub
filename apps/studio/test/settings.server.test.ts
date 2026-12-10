@@ -214,6 +214,27 @@ describe('branding settings', () => {
     expect(saved.body).toMatchObject({ notes: ['DIMS IN MM', '', 'UNLESS NOTED'], tolerances: [['x.x', '± 0.2'], ['ANGLE', '± 2°']] });
     expect(((await get(d)).body as { tolerances: unknown[] }).tolerances).toHaveLength(2);
   });
+
+  it('keeps the default drawing remarks, trimmed and without empty lines, and bounds them', async () => {
+    const { deps: d } = deps();
+    const tag = (await get(d)).headers!.ETag!;
+    const saved = await put(d, { remarks: ['  Hub remark one. ', '', 'Hub remark two.'] }, tag);
+    expect(saved.status, JSON.stringify(saved.body)).toBe(200);
+    expect((saved.body as { remarks: string[] }).remarks).toEqual(['Hub remark one.', 'Hub remark two.']);
+    expect(((await get(d)).body as { remarks: string[] }).remarks).toEqual(['Hub remark one.', 'Hub remark two.']);
+    const now = saved.headers!.ETag!;
+    expect((await put(d, { remarks: 'one line' }, now)).status).toBe(400);
+    expect((await put(d, { remarks: [1] }, now)).status).toBe(400);
+    expect((await put(d, { remarks: ['x'.repeat(201)] }, now)).status).toBe(400);
+    expect((await put(d, { remarks: Array.from({ length: 13 }, (_, i) => `Remark ${i + 1}.`) }, now)).status).toBe(400);
+    expect((await put(d, { remarks: ['a line\nbroken in two'] }, now)).status).toBe(400);
+    // twelve lines of two hundred characters are kept; a save without the field, or with only empty lines, keeps none
+    const full = await put(d, { remarks: Array.from({ length: 12 }, () => 'x'.repeat(200)) }, now);
+    expect(full.status, JSON.stringify(full.body)).toBe(200);
+    const cleared = await put(d, { organisation: 'Acme', remarks: ['', '  '] }, full.headers!.ETag!);
+    expect(cleared.status).toBe(200);
+    expect((cleared.body as { remarks?: unknown }).remarks).toBeUndefined();
+  });
 });
 
 describe('engineering settings (testing defaults, electrical thresholds, approvals)', () => {

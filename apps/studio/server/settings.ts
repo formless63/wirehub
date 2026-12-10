@@ -165,6 +165,8 @@ export interface BrandingRecord {
   notes?: [string, string, string];
   /** the title block's tolerance table: up to five label/value rows */
   tolerances?: [string, string][];
+  /** remarks printed on every drawing, after the ones the sheet derives and before a design's own */
+  remarks?: string[];
   /** an asset id (sha256) of the sanitised PNG */
   logo?: string;
   /** the typeface the documents are set in: font files by content address (an uploaded asset, or a font a pack ships) */
@@ -212,6 +214,10 @@ const SRC = 'Hub settings (entered in the app)';
 
 /** the title block's tolerance box holds this many rows */
 const MAX_TOLERANCE_ROWS = 5;
+
+/** the default remarks: enough for a house set of notes, short of filling the sheet's remarks column on their own */
+const MAX_REMARKS = 12;
+const MAX_REMARK_LENGTH = 200;
 
 interface SettingsDeps extends Pick<StoreSourceDeps, 'store' | 'setup'> {
   docs?: DocStore;
@@ -691,6 +697,19 @@ export async function handleSettingsRequest(method: string, parts: string[], bod
       kept.push([label.value ?? '', value.value ?? '']);
     }
     if (kept.length > 0) next.tolerances = kept;
+  }
+  // the default remarks: a list of lines; empty lines are dropped, and an empty list keeps none
+  if (input['remarks'] !== undefined && input['remarks'] !== null) {
+    const lines = input['remarks'];
+    if (!Array.isArray(lines)) return fail(400, 'remarks are a list of text lines.');
+    const kept: string[] = [];
+    for (const [i, line] of lines.entries()) {
+      const got = clean(line, `remarks line ${i + 1}`, MAX_REMARK_LENGTH);
+      if (got.error !== undefined) return fail(400, got.error);
+      if (got.value !== undefined) kept.push(got.value);
+    }
+    if (kept.length > MAX_REMARKS) return fail(400, `remarks are at most ${MAX_REMARKS} lines.`);
+    if (kept.length > 0) next.remarks = kept;
   }
   // typeface: { regular, bold? } (font ids from GET .../fonts) sets it, null removes it, absent keeps what is there
   const font = input['font'];

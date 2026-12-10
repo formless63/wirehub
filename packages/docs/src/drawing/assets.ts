@@ -38,6 +38,8 @@ export interface TitleBlockText {
   notes?: readonly [string, string, string];
   /** the tolerance table: label/value pairs */
   tolerances?: readonly (readonly [string, string])[];
+  /** remarks printed on every drawing, numbered after the derived ones and before a design's own; unset = none */
+  remarks?: readonly string[];
   /** the SIZE cell (default `A`) */
   size?: string;
   /** the organisation the documents are issued by (wire spec mark, bench header); unset = the generic text */
@@ -256,6 +258,7 @@ export function registeredTitleBlock(): TitleBlockText {
   const blocks = registered.map((art) => art.titleBlock).filter((t): t is TitleBlockText => t !== undefined);
   const notes = blocks.find((t) => t.notes !== undefined)?.notes;
   const tolerances = blocks.find((t) => t.tolerances !== undefined)?.tolerances;
+  const remarks = blocks.find((t) => t.remarks !== undefined && t.remarks.length > 0)?.remarks;
   const first = <K extends 'size' | 'organisation' | 'standard' | 'rights' | 'designer' | 'filePrefix' | 'paper' | 'titleBlock' | 'studioBlock' | 'website' | 'labelPreset' | 'labelQr' | 'labelQrUrl' | 'labelTemplate' | 'labelPrinter'>(key: K): Partial<Record<K, NonNullable<TitleBlockText[K]>>> => {
     const found = blocks.find((t) => t[key] !== undefined && t[key] !== '')?.[key];
     return found === undefined ? {} : ({ [key]: found } as Record<K, NonNullable<TitleBlockText[K]>>);
@@ -263,6 +266,7 @@ export function registeredTitleBlock(): TitleBlockText {
   return {
     ...(notes === undefined ? {} : { notes }),
     ...(tolerances === undefined ? {} : { tolerances }),
+    ...(remarks === undefined ? {} : { remarks }),
     ...first('size'),
     ...first('organisation'),
     ...first('standard'),

@@ -58,6 +58,8 @@ type Draft = Record<(typeof FIELDS)[number]['key'], string> & {
   labelQr: boolean;
   notes: [string, string, string];
   tolerances: [string, string][];
+  /** the default drawing remarks as the field holds them: one per line */
+  remarks: string;
 };
 
 /** what the sheet prints when nothing is set: shown as placeholders so a person edits from it */
@@ -81,6 +83,7 @@ const draftOf = (view: BrandingView | undefined): Draft => ({
   labelQrUrl: view?.labelQrUrl ?? '',
   notes: [view?.notes?.[0] ?? '', view?.notes?.[1] ?? '', view?.notes?.[2] ?? ''],
   tolerances: DEFAULT_TOLERANCES.map((_, i) => [view?.tolerances?.[i]?.[0] ?? '', view?.tolerances?.[i]?.[1] ?? ''] as [string, string]),
+  remarks: (view?.remarks ?? []).join('\n'),
   organisation: view?.organisation ?? '',
   standard: view?.standard ?? '',
   rights: view?.rights ?? '',
@@ -170,6 +173,7 @@ export function SettingsRoute(): JSX.Element {
     const out = await saveBranding(
       {
         ...draft,
+        remarks: draft.remarks.split('\n'),
         ...(logo === undefined ? {} : { logo }),
         ...(!fontChanged ? {} : { font: face.regular === '' ? null : { regular: face.regular, ...(face.bold === '' ? {} : { bold: face.bold }) } }),
         ...(artInput === undefined ? {} : { art: artInput }),
@@ -365,6 +369,17 @@ export function SettingsRoute(): JSX.Element {
               </div>
             ))}
             </div>
+          </div>
+          <div className="settings-row is-top">
+            <span className="settings-row-label pt-1"><span>Drawing remarks</span><HelpTip label="About the drawing remarks">One per line, printed on every drawing after the remarks the sheet works out itself and before a design&rsquo;s own. Up to 12 lines of 200 characters. Empty adds none.</HelpTip></span>
+            <Textarea
+              className="min-h-20"
+              aria-label="Drawing remarks"
+              placeholder="Workmanship to IPC/WHMA-A-620 Class 2."
+              value={draft.remarks}
+              disabled={readOnly}
+              onChange={(e) => setDraft({ ...draft, remarks: e.target.value })}
+            />
           </div>
           <div className="settings-row is-top">
             <span className="settings-row-label pt-1"><span>Title-block logo</span><HelpTip label="About the logo">PNG or SVG, up to 512 KiB. Metadata is stripped when it is saved; an SVG is cleaned of scripts and drawn to a PNG.</HelpTip></span>

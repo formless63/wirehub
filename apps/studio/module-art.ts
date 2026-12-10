@@ -79,6 +79,8 @@ export interface BrandingSettings {
   labelPrinter?: string;
   notes?: [string, string, string];
   tolerances?: [string, string][];
+  /** remarks printed on every drawing after the derived ones */
+  remarks?: string[];
   logoDataUri?: string;
   /** the hub's own typeface: the uploaded font files with their measured widths (`server/settings.ts`) */
   font?: { regular: BrandFace & { id?: string }; bold?: BrandFace & { id?: string } };
@@ -91,7 +93,7 @@ export interface BrandingSettings {
 /** The drawing art a branding setting stands for; `undefined` when nothing is set (the generic text stays). */
 export function brandingArt(settings: BrandingSettings | undefined): DrawingArt | undefined {
   if (settings === undefined) return undefined;
-  const { organisation, standard, rights, designer, filePrefix, notes, tolerances, logoDataUri, paper, titleBlock: layout, studioBlock, website, labelPreset, labelQr, labelQrUrl, labelTemplate, labelPrinter } = settings;
+  const { organisation, standard, rights, designer, filePrefix, notes, tolerances, remarks, logoDataUri, paper, titleBlock: layout, studioBlock, website, labelPreset, labelQr, labelQrUrl, labelTemplate, labelPrinter } = settings;
   const png = logoDataUri === undefined ? undefined : /^data:image\/png;base64,([A-Za-z0-9+/=]+)$/.exec(logoDataUri)?.[1];
   const titleBlock = {
     ...(organisation === undefined ? {} : { organisation }),
@@ -101,6 +103,7 @@ export function brandingArt(settings: BrandingSettings | undefined): DrawingArt 
     ...(filePrefix === undefined ? {} : { filePrefix }),
     ...(notes === undefined ? {} : { notes }),
     ...(tolerances === undefined ? {} : { tolerances }),
+    ...(remarks === undefined || remarks.length === 0 ? {} : { remarks }),
     ...(paper === undefined ? {} : { paper }),
     ...(layout === undefined ? {} : { titleBlock: layout }),
     ...(studioBlock === true ? { studioBlock } : {}),

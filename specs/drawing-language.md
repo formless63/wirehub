@@ -165,7 +165,7 @@ The sheet reads faces and cutaways in this order:
    `art.drawing`, a data pack's `drawing-art.json`, this hub's own: traced faces and
    side-view plugs (`<id>-ra` for a 90 degree version), cutaway art by stock
    id, and the title block's **logo** and **fixed text** (the general note, the tolerance
-   table, the size cell, the rights line and website, the layout choice). A face is found by the connector's id, then its body's id, then
+   table, the size cell, the rights line and website, the default remarks, the layout choice). A face is found by the connector's id, then its body's id, then
    another connector on the same body; failing those, the same for its **mate of the other
    gender** (the id or body with `male`/`female` swapped), mirrored left to right — a socket's
    solder side is the plug's mating face (`suppliedFace`, `faces.ts`);
@@ -191,7 +191,9 @@ The wire table gives each conductor one endpoint per plug per side: of the pins 
 one plug, the one that is not ground (the lowest when several are); the rest are named in a remark
 ("Yellow also reaches P2 pins 4 and 5 (ground) through the “S” pad"). A ground pin reached only
 through a part (a 75 Ω termination from the sync pad to ground) is a load, not a destination, and
-is never named. The remarks take a column of
+is never named. The remarks are numbered in one run: the derived ones, then the remarks registered
+as title-block text (`titleBlock.remarks`, a hub's default remarks from Settings), then the drawing
+sidecar's own. The remarks take a column of
 their own under the far face, widening leftward (the table's line shortens) before they are set
 smaller. The BOM gives every connector instance and every board its own line ("P2 PCBA" for the
 board behind one plug); only a connector that is the board's own footprint, with no instance, is

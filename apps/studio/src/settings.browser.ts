@@ -74,6 +74,8 @@ export interface BrandingInput {
   notes?: [string, string, string];
   /** the title block's tolerance rows, label and value; empty rows are dropped */
   tolerances?: [string, string][];
+  /** remarks printed on every drawing after the derived ones; empty lines are dropped */
+  remarks?: string[];
   /** a PNG or SVG data URI sets the logo (an SVG is drawn to a PNG on the server), `null` removes it, absent keeps it */
   logo?: string | null;
   /** the typeface: font ids from `fetchFonts`; `null` returns to the standard sans, absent keeps it */

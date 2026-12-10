@@ -293,6 +293,14 @@ with `Content-Disposition` and a sandboxing `Content-Security-Policy`.
   branding; the title block follows the paper by default: ISO for the A sizes, ANSI for the
   North American ones). A design's own sheet options (the Documents view's Paper menu) win
   over the hub's setting, and `?paper=` over both.
+- **Remarks on every drawing.** The drawing numbers its remarks in this order: the ones it
+  derives from the design (the QC line, the conductor counts and colours, what a conductor also
+  reaches, a separate lead), then the hub's default remarks, then the design's own. **Where it is
+  set:** Settings > Documents, "Drawing remarks", one per line, up to 12 lines of 200 characters
+  (stored with the branding as `remarks`); a design's own are "Extra remarks" in its drawing
+  details. The hub's remarks are read with the rest of the branding, so a saved revision prints
+  the ones in force when it is drawn and is rendered again when they change
+  (`docs/document-manifest.md`). With none set, every drawing is as it was.
 - **Another title block for one sheet.** `?titleBlock=studio|ansi|iso` draws this render's frame
   in that layout over the hub's setting (the studio block switch and the standard); `default`
   or leaving it out is the hub's setting, and anything else is refused with 400. Nothing is
