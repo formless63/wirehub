@@ -130,6 +130,32 @@ describe('wire builder: lay edits', () => {
     expect(layFor(r, 'pair').center).toBeUndefined();
   });
 
+  it('puts every core on a ring lay, with nothing inside, and keeps adding to it', () => {
+    let r = addCore(addCore(addCore(addCore(blankRecipe('x'), 'p'), 'p'), 'p'), 'p');
+    r = withArrangement({ ...r, src: '' } as WireRecipe, 'ring');
+    expect(r.lay!.arrangement).toBe('ring');
+    expect(r.lay!.ring).toEqual(r.cores.map((c) => c.id));
+    expect(r.lay!.center).toBeUndefined();
+    expect(r.lay!.inner).toBeUndefined();
+    // a fifth core joins the ring: there is no count to fill
+    r = addCore(r, 'p');
+    expect(r.lay!.ring).toEqual(r.cores.map((c) => c.id));
+    expect(r.lay!.ring.length).toBe(5);
+    // and one taken away leaves the others in order
+    const gone = r.cores[1]!.id;
+    expect(removeCore(r, gone).lay!.ring).toEqual(r.cores.map((c) => c.id).filter((id) => id !== gone));
+  });
+
+  it('moves the centre core onto the ring when a lay becomes a ring', () => {
+    let r = blankRecipe('x');
+    for (let n = 0; n < 7; n += 1) r = addCore(r, 'p');
+    const around = layFor({ ...r, src: '' } as WireRecipe, '6-around-1');
+    expect(around.center).toBe(r.cores[6]!.id);
+    const ring = layFor({ ...r, src: '', lay: around } as WireRecipe, 'ring');
+    expect(ring.ring).toEqual(r.cores.map((c) => c.id));
+    expect(ring.center).toBeUndefined();
+  });
+
   it('swaps two slots and finds where an id sits', () => {
     const l = lay();
     const swapped = swapInLay(l, l.ring[0]!, l.ring[2]!);

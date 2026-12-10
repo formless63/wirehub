@@ -43,13 +43,14 @@ that diverge from the interface.
 (`{ text, method?: 'printed' | 'pressed', spacingMm?, font? }`, the legend on the jacket the drawing prints;
 `font` is the id (sha256) of a font the hub holds, from `GET /api/settings/branding/fonts`, else the sheet font), `layOrder?`
 (`{ arrangement, direction, ring[], center?, inner?, src }`; every member must be an element
-path, and the ring length must match the arrangement), `bonded?`
+path, and the ring length must match the arrangement: `6-around-1`, `7-around-1`, `6-around-2`,
+`pair`, `figure-8`, or `ring` for three or more cores on one circle with no `center` or `inner`), `bonded?`
 (`{ members[], src }[]`, members are shields or bare conductors, each in at most one set),
 `manufacturer?` (`manufacturers` entry), `specRef?`, `src`. Elements: `conductor`
 (`color?, material?, areaMm2?, bare?, formation?`), `shield` (`construction`, `coveragePct?`),
 `insulation` (`material?, odMm?, color?`), `group` (`role`, `children`). Checks:
 `duplicate-sibling-element-id`, `missing-element-id`, `unknown-lay-order-element`,
-`lay-order-arrangement-mismatch`, `bonded-member-not-screen`.
+`lay-order-arrangement-mismatch`, `lay-order-ring-not-empty`, `bonded-member-not-screen`.
 
 ## components.json (ComponentDefinition)
 

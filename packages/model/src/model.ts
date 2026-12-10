@@ -151,8 +151,13 @@ export interface WireLayOrder {
    * 2, laid **left then right** looking into the `viewedFrom` face — the
    * cross-section is two joined circles, not one round jacket; its overall
    * width and height live in `WireDefinition.profile`.
+   *
+   * `ring` = however many cores `ring` names, evenly spaced on one pitch
+   * circle with nothing inside it: the cross-section of a loose 3-, 4- or
+   * 5-wire bundle. At least `LAY_RING_MIN_CORES`; two side by side is `pair`,
+   * and a lay with a core on the axis is one of the `N-around-1` values.
    */
-  arrangement: '6-around-1' | '7-around-1' | '6-around-2' | 'pair' | 'figure-8';
+  arrangement: '6-around-1' | '7-around-1' | '6-around-2' | 'pair' | 'figure-8' | 'ring';
   /** the direction `ring` is read in, looking into the cut face */
   direction: 'ccw' | 'cw';
   /**
@@ -172,10 +177,33 @@ export interface WireLayOrder {
   src: string;
 }
 
-/** How many ring cores each arrangement requires. */
+/** How many ring cores each arrangement with a fixed count requires (`ring` takes any count: `layRingCount`). */
 export const LAY_ARRANGEMENT_RING_COUNT: Readonly<
-  Record<WireLayOrder['arrangement'], number>
+  Record<Exclude<WireLayOrder['arrangement'], 'ring'>, number>
 > = { '6-around-1': 6, '7-around-1': 7, '6-around-2': 6, pair: 2, 'figure-8': 2 };
+
+/** The fewest cores a `ring` lay can name: two side by side is a `pair`. */
+export const LAY_RING_MIN_CORES = 3;
+
+/** Every arrangement a lay order can state, in the order a picker lists them. */
+export const LAY_ARRANGEMENTS: readonly WireLayOrder['arrangement'][] = [
+  '6-around-1',
+  '7-around-1',
+  '6-around-2',
+  'pair',
+  'figure-8',
+  'ring',
+];
+
+/**
+ * How many ring cores a lay of this arrangement has when `named` cores are
+ * listed. A fixed arrangement answers its own count whatever is named; a
+ * `ring` answers `named`, raised to `LAY_RING_MIN_CORES`. A lay order is
+ * consistent when this equals the number of cores its `ring` names.
+ */
+export function layRingCount(arrangement: WireLayOrder['arrangement'], named: number): number {
+  return arrangement === 'ring' ? Math.max(named, LAY_RING_MIN_CORES) : LAY_ARRANGEMENT_RING_COUNT[arrangement];
+}
 
 /**
  * The outline of a stock that is not one round jacket.

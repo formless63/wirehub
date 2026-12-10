@@ -23,7 +23,7 @@ import {
   DESIGN_KINDS,
   DESIGN_STATUSES,
   INTEGRATED_CONNECTOR_FITTINGS,
-  LAY_ARRANGEMENT_RING_COUNT,
+  layRingCount,
   pigtailIdOf,
   pigtailTerminal,
   type CableDesign,
@@ -606,7 +606,8 @@ function duplicateIds(ids: string[]): string[] {
 /**
  * Check a stock's declared lay order against its own element tree: every
  * member has to name an element that actually exists, no core may be laid
- * twice, and the arrangement has to agree with how many ring cores are named.
+ * twice, and the arrangement has to agree with how many ring cores are named
+ * (a `ring` takes any count from three up, and nothing inside it).
  */
 export function validateWireLayOrder(wire: WireDefinition): Issue[] {
   const layOrder = wire.layOrder;
@@ -639,12 +640,23 @@ export function validateWireLayOrder(wire: WireDefinition): Issue[] {
       ),
     );
   }
-  const expected = LAY_ARRANGEMENT_RING_COUNT[layOrder.arrangement];
+  const expected = layRingCount(layOrder.arrangement, layOrder.ring.length);
   if (layOrder.ring.length !== expected) {
     issues.push(
       issue(
         'lay-order-arrangement-mismatch',
-        `wire '${wire.id}' lay order is '${layOrder.arrangement}' but names ${layOrder.ring.length} ring core(s), not ${expected}`,
+        layOrder.arrangement === 'ring'
+          ? `wire '${wire.id}' lay order is 'ring' but names ${layOrder.ring.length} ring core(s); a ring needs at least ${expected} (two side by side is 'pair')`
+          : `wire '${wire.id}' lay order is '${layOrder.arrangement}' but names ${layOrder.ring.length} ring core(s), not ${expected}`,
+        where,
+      ),
+    );
+  }
+  if (layOrder.arrangement === 'ring' && (layOrder.center !== undefined || (layOrder.inner ?? []).length > 0)) {
+    issues.push(
+      issue(
+        'lay-order-ring-not-empty',
+        `wire '${wire.id}' lay order is 'ring', which has nothing inside the ring, but names a centre core`,
         where,
       ),
     );

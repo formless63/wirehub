@@ -8,7 +8,7 @@
 
 import {
   isIntegrityIssue,
-  LAY_ARRANGEMENT_RING_COUNT,
+  layRingCount,
   compileWire,
   suggestBondedSets,
   type CompiledWire,
@@ -136,7 +136,8 @@ export function addCore(recipe: WireRecipe, part: string, colour = nextColour(re
   const id = freeCoreId(recipe, colour);
   const next: WireRecipe = { ...recipe, cores: [...recipe.cores, { id, colour, part }] };
   if (next.lay !== undefined) {
-    const size = LAY_ARRANGEMENT_RING_COUNT[next.lay.arrangement];
+    // a `ring` lay takes every core; the others stop at their own count
+    const size = layRingCount(next.lay.arrangement, next.lay.ring.length + 1);
     if (next.lay.ring.length < size) next.lay = { ...next.lay, ring: [...next.lay.ring, id] };
   }
   return next;
@@ -191,16 +192,16 @@ export function applyPartToAll(recipe: WireRecipe, part: string): WireRecipe {
  * The lay
  * ------------------------------------------------------------------ */
 
-/** A lay for the current cores: the first `n` on the ring, the rest inside. */
+/** A lay for the current cores: the first `n` on the ring, the rest inside (a `ring` lay: all of them on the ring). */
 export function layFor(recipe: WireRecipe, arrangement: WireLayOrder['arrangement']): RecipeLay {
   const previous = recipe.lay;
-  const size = LAY_ARRANGEMENT_RING_COUNT[arrangement];
   const order = [
     ...(previous?.ring ?? []),
     ...(previous?.center === undefined ? [] : [previous.center]),
     ...(previous?.inner ?? []),
     ...recipe.cores.map((core) => core.id),
   ].filter((id, index, all) => all.indexOf(id) === index && recipe.cores.some((core) => core.id === id));
+  const size = layRingCount(arrangement, order.length);
   const ring = order.slice(0, size);
   const rest = order.slice(size);
   const lay: RecipeLay = {
@@ -214,7 +215,7 @@ export function layFor(recipe: WireRecipe, arrangement: WireLayOrder['arrangemen
     ...(previous?.hand === undefined ? {} : { hand: previous.hand }),
   };
   if (arrangement === '6-around-2') lay.inner = rest.slice(0, 2);
-  else if (arrangement !== 'pair' && arrangement !== 'figure-8' && rest[0] !== undefined) lay.center = rest[0];
+  else if (arrangement !== 'pair' && arrangement !== 'figure-8' && arrangement !== 'ring' && rest[0] !== undefined) lay.center = rest[0];
   return lay;
 }
 

@@ -184,7 +184,7 @@ out (`packages/model/src/model.ts`), and nothing else:
 
 | Field | |
 |---|---|
-| `layOrder` | where each core sits on the cut face (arrangement, ring, centre, direction) |
+| `layOrder` | where each core sits on the cut face (arrangement, ring, centre, direction). `arrangement` is `6-around-1`, `7-around-1`, `6-around-2`, `pair`, `figure-8` or `ring`. A `ring` puts however many cores `ring` names (three or more) evenly on one circle with nothing inside: the lay of a loose 3-, 4- or 5-wire bundle |
 | `layPitch` | the **twist pitch** of the lay-up: `{ lengthMm, hand: right \| left, src }`. Named apart from `layOrder` (and from the wire builder's own lay, which is the arrangement); a stock sent with a bare `lay` is refused with that hint |
 | `bendRadius` | `{ staticMm, dynamicMm, basis: rated \| default, src }`, `dynamicMm ≥ staticMm`; `default` for a multiple of Ø that is not the maker's rating. The fit context's `minBendRadiusMm` is `staticMm` |
 | `massPerLength` | `{ gPerM, basis?: measured \| calculated \| lower-bound, src? }`. A lower bound may be published: the hub shows it as `≥` and a mass worked out from it is a floor (`docs/mass.md`) |

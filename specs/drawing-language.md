@@ -67,8 +67,9 @@ mirrored left to right; it is never hand-anchored (the tool reflects the one anc
 - **Cross-section** (`layout/src/cross-section.ts`): the cable end-on from the stock's
   element tree. Each element contributes one ring whose outer radius is its own diameter;
   ring cores sit on a pitch circle in the stock's catalogued `layOrder` (first at 12
-  o'clock, direction as declared); a drain sits in the widest gap against the shield; a
-  figure-8 draws two legs and a web. No wall thickness is invented.
+  o'clock, direction as declared); a `ring` lay puts however many cores it names, three or
+  more, at equal angles on that circle with nothing inside; a drain sits in the widest gap
+  against the shield; a figure-8 draws two legs and a web. No wall thickness is invented.
 - **End faces** (`end-face.ts`): the cut end as the builder reads it, ring read the other
   way round at the far end.
 - **Cutaway** (drawing sheet, `docs/src/drawing/cutaway.ts`): one core pulled out of the

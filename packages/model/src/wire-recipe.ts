@@ -21,7 +21,7 @@
  */
 
 import { spell } from './spelling.ts';
-import { LAY_ARRANGEMENT_RING_COUNT } from './model.ts';
+import { layRingCount } from './model.ts';
 import type {
   ConductorElement,
   Element,
@@ -371,14 +371,18 @@ export function strandedOd(strands: number, strandMm: number): { od: number; for
  * where neighbours just touch (`d / (2·sin(π/n))`), opened up if the centre
  * (or the centre pair, side by side) needs the room. The same geometry the
  * cutaway draws (`@wirehub/layout` `crossSectionLayout`).
+ *
+ * `ringCount` is how many cores a `ring` lay names; the other arrangements
+ * fix their own count and ignore it.
  */
 export function layEnvelope(
   arrangement: WireLayOrder['arrangement'],
   ringOdMm: number,
   centerOdMm = 0,
   innerOdsMm: readonly number[] = [],
+  ringCount = 0,
 ): { od: number; pitchRadius: number; formula: string } {
-  const n = LAY_ARRANGEMENT_RING_COUNT[arrangement];
+  const n = layRingCount(arrangement, ringCount);
   const rc = ringOdMm / 2;
   if (arrangement === 'figure-8') {
     // two legs side by side: the envelope is the width, legs touching
@@ -393,7 +397,8 @@ export function layEnvelope(
     pitchRadius === touching
       ? `R = d/(2·sin(π/${n})) = ${mm(ringOdMm)}/(2·sin(π/${n})) = ${mm(pitchRadius)}`
       : `R = d/2 + centre = ${mm(rc)} + ${mm(centerR)} = ${mm(pitchRadius)}`;
-  return { od, pitchRadius, formula: `${arrangement}: ${which}; Ø = 2·(R + d/2) = ${mm(od)}` };
+  const name = arrangement === 'ring' ? `ring of ${n}` : arrangement;
+  return { od, pitchRadius, formula: `${name}: ${which}; Ø = 2·(R + d/2) = ${mm(od)}` };
 }
 
 /* ------------------------------------------------------------------ *
@@ -697,8 +702,8 @@ export function compileWire(recipe: WireRecipe, library: readonly WirePart[]): C
       const centerOd = lay.center === undefined ? 0 : (coreOds.get(lay.center) ?? 0);
       const innerOds = (lay.inner ?? []).map((id) => coreOds.get(id) ?? 0);
       // a figure-8's outline is derived below, from its legs and web
-      if (LAY_ARRANGEMENT_RING_COUNT[lay.arrangement] === lay.ring.length && lay.arrangement !== 'figure-8') {
-        const env = layEnvelope(lay.arrangement, widest, centerOd, innerOds);
+      if (layRingCount(lay.arrangement, lay.ring.length) === lay.ring.length && lay.arrangement !== 'figure-8') {
+        const env = layEnvelope(lay.arrangement, widest, centerOd, innerOds, lay.ring.length);
         envelopeMm = roundTo(env.od, 3);
         note({ path: 'stock', field: 'envelopeMm', value: envelopeMm, formula: env.formula, inferred: false });
       }

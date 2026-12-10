@@ -143,6 +143,7 @@ const ARRANGEMENTS: { value: WireLayOrder['arrangement']; label: string }[] = [
   { value: '6-around-2', label: '6 around a pair' },
   { value: 'pair', label: 'pair (round)' },
   { value: 'figure-8', label: 'figure-8 (two legs molded together)' },
+  { value: 'ring', label: 'ring (every core on one circle)' },
 ];
 
 /* ------------------------------------------------------------------ *

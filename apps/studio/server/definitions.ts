@@ -65,7 +65,7 @@ import {
   type PartNumberScheme,
   type PcbaDefinition,
   type WireDefinition,
-  LAY_ARRANGEMENT_RING_COUNT,
+  LAY_ARRANGEMENTS,
 } from '@wirehub/model';
 import type { ModuleRegistry } from '@wirehub/modules';
 
@@ -467,10 +467,10 @@ function gateWire(value: unknown): Gate<WireDefinition> {
     if (!isObject(lay)) {
       return reject('The lay order is not readable.', 'Lay order is one object, or left out entirely.');
     }
-    if (typeof lay['arrangement'] !== 'string' || !Object.hasOwn(LAY_ARRANGEMENT_RING_COUNT, lay['arrangement'])) {
+    if (typeof lay['arrangement'] !== 'string' || !(LAY_ARRANGEMENTS as readonly string[]).includes(lay['arrangement'])) {
       return reject(
         `'${String(lay['arrangement'])}' is not a lay this hub can draw.`,
-        `The arrangements it knows are ${Object.keys(LAY_ARRANGEMENT_RING_COUNT).join(', ')}.`,
+        `The arrangements it knows are ${LAY_ARRANGEMENTS.join(', ')}.`,
       );
     }
     if (lay['direction'] !== 'cw' && lay['direction'] !== 'ccw') {

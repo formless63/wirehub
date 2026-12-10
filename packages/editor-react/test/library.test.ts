@@ -27,6 +27,7 @@ import {
   draftIssues,
   duplicateRowIds,
   isNumberField,
+  laySlots,
   matchesDefinition,
   numberOf,
   pcbaDraftOf,
@@ -217,6 +218,53 @@ describe('wireFormIssues', () => {
 /* ------------------------------------------------------------------ *
  * The immediate check
  * ------------------------------------------------------------------ */
+
+describe('a ring lay in the stock form', () => {
+  // the starter two-core cable with a third core added: three plain cores on one circle
+  const ring = (members: string[]): WireDraft => {
+    const draft = form('dc-2core-24awg');
+    return {
+      ...draft,
+      cores: [...draft.cores, blankCoreDraft('plain', 'white')],
+      lay: { arrangement: 'ring', direction: 'cw', ring: members, center: '', src: 'synthetic example' },
+    };
+  };
+  const layIssues = (draft: WireDraft): string[] =>
+    wireFormIssues(draft)
+      .filter((issue) => issue.where === 'lay order')
+      .map((issue) => issue.message);
+
+  it('shows a ring position for every core', () => {
+    expect(laySlots(ring(['red']).lay!, 3)).toEqual(['red', '', '']);
+    expect(laySlots(ring(['red', 'black', 'white']).lay!, 3)).toEqual(['red', 'black', 'white']);
+    // never fewer than a ring needs, and never dropping a position already filled
+    expect(laySlots(ring([]).lay!, 2)).toEqual(['', '', '']);
+    expect(laySlots(ring(['red', 'black', 'white']).lay!, 2)).toEqual(['red', 'black', 'white']);
+  });
+
+  it('leaves the fixed arrangements with the positions they have', () => {
+    const lay = { ...ring(['red', 'black']).lay!, arrangement: '6-around-1' as const };
+    expect(laySlots(lay, 5)).toEqual(['red', 'black']);
+  });
+
+  it('accepts three or more cores on the ring and saves them in order', () => {
+    const draft = ring(['white', 'red', 'black']);
+    expect(layIssues(draft)).toEqual([]);
+    expect(wireDefinitionOf(draft).layOrder).toMatchObject({ arrangement: 'ring', ring: ['white', 'red', 'black'] });
+    expect(corePaths(draft)).toEqual(['red', 'black', 'white']);
+  });
+
+  it('asks for a third core, and for nothing inside the ring', () => {
+    expect(layIssues(ring(['red', 'black', '']))).toEqual([
+      'A ring lay has at least three cores in the ring, and this one names 2. Fill the ring in, pick the pair arrangement for two, or turn the lay order off.',
+    ]);
+    const centred = ring(['red', 'black', 'white']);
+    centred.lay!.center = 'red';
+    expect(layIssues(centred)).toContain(
+      'A ring lay has nothing inside the ring. Clear the centre core, or pick an arrangement that has one.',
+    );
+  });
+});
 
 describe('draftIssues', () => {
 

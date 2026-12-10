@@ -406,6 +406,28 @@ describe('POST /api/definitions/:kind', () => {
     expect(response.headers?.['X-WireHub-Findings']).toContain('problem');
   });
 
+  it('saves a ring lay of any count from three up, and flags a ring of two', async () => {
+    const stock = (n: number): Record<string, unknown> => {
+      const ids = Array.from({ length: n }, (_, index) => `c${index + 1}`);
+      return {
+        id: `test-ring-${n}`,
+        label: `Test ring of ${n}`,
+        structure: { kind: 'group', id: `test-ring-${n}`, role: 'bundle', children: ids.map((id) => ({ kind: 'conductor', id, color: 'red', odMm: 0.3, insulatedOdMm: 1 })) },
+        layOrder: { arrangement: 'ring', direction: 'cw', ring: ids, src: 'test fixture' },
+        src: 'test fixture',
+      };
+    };
+    for (const n of [3, 4, 5]) {
+      const response = await call('POST', '/api/definitions/wires', stock(n));
+      expect(response.status).toBe(201);
+      expect(response.headers?.['X-WireHub-Findings'] ?? '').not.toContain('problem');
+    }
+    // two side by side is a pair: saved as a draft with the finding, like any lay that disagrees with its cores
+    const two = await call('POST', '/api/definitions/wires', stock(2));
+    expect(two.status).toBe(201);
+    expect(two.headers?.['X-WireHub-Findings']).toContain('problem');
+  });
+
   it('saves every lay arrangement the model knows, such as six around two', async () => {
     const response = await call('POST', '/api/definitions/wires', {
       id: 'test-6-around-2',

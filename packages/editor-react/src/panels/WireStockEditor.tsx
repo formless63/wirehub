@@ -17,7 +17,7 @@
  */
 
 import { NONE, Select, fromNone, toNone } from '../ui/Select.tsx';
-import { LAY_ARRANGEMENT_RING_COUNT, type WireDefinition, type WireLayOrder } from '@wirehub/model';
+import { layRingCount, type WireDefinition, type WireLayOrder } from '@wirehub/model';
 import {
   INK,
   conductorPaint,
@@ -37,6 +37,7 @@ import {
   coreRowsReducer,
   corePaths,
   KNOWN_COLORS,
+  laySlots,
   wireDefinitionOf,
   wireFormIssues,
   type ConductorDraft,
@@ -873,15 +874,17 @@ export function WireStockEditor(props: WireStockEditorProps): JSX.Element {
                     value={draft.lay.arrangement}
                     onChange={(value) => {
                       const arrangement = value as WireLayOrder['arrangement'];
-                      const size = LAY_ARRANGEMENT_RING_COUNT[arrangement];
+                      // a ring lay has a place for every core and nothing inside
+                      const size = layRingCount(arrangement, paths.length);
                       const ring = [...draft.lay!.ring.slice(0, size)];
                       while (ring.length < size) ring.push('');
-                      set('lay', { ...draft.lay!, arrangement, ring });
+                      set('lay', { ...draft.lay!, arrangement, ring, ...(arrangement === 'ring' ? { center: '' } : {}) });
                     }}
                     choices={[
                       { value: '6-around-1', label: '6 around 1' },
                       { value: '7-around-1', label: '7 around 1' },
                       { value: '6-around-2', label: '6 around a centre pair' },
+                      { value: 'ring', label: 'ring (every core on one circle)' },
                     ]}
                   />
                   <Choice
@@ -898,14 +901,14 @@ export function WireStockEditor(props: WireStockEditorProps): JSX.Element {
                   />
                 </div>
                 <div className="cs-lay-ring">
-                  {draft.lay.ring.map((member, index) => (
+                  {laySlots(draft.lay, paths.length).map((member, index) => (
                     <label key={index} className="cs-field">
                       <span>{index + 1}</span>
                       <Select
                         value={toNone(member)}
                         aria-label={`lay position ${index + 1}`}
                         onValueChange={(value) => {
-                          const ring = [...draft.lay!.ring];
+                          const ring = laySlots(draft.lay!, paths.length);
                           ring[index] = fromNone(value);
                           set('lay', { ...draft.lay!, ring });
                         }}
@@ -913,15 +916,17 @@ export function WireStockEditor(props: WireStockEditorProps): JSX.Element {
                       />
                     </label>
                   ))}
-                  <label className="cs-field">
-                    <span>centre</span>
-                    <Select
-                      value={toNone(draft.lay.center)}
-                      aria-label="lay centre core"
-                      onValueChange={(value) => set('lay', { ...draft.lay!, center: fromNone(value) })}
-                      options={[{ value: NONE, label: '— none —' }, ...paths.map((path) => ({ value: path, label: path }))]}
-                    />
-                  </label>
+                  {draft.lay.arrangement === 'ring' ? null : (
+                    <label className="cs-field">
+                      <span>centre</span>
+                      <Select
+                        value={toNone(draft.lay.center)}
+                        aria-label="lay centre core"
+                        onValueChange={(value) => set('lay', { ...draft.lay!, center: fromNone(value) })}
+                        options={[{ value: NONE, label: '— none —' }, ...paths.map((path) => ({ value: path, label: path }))]}
+                      />
+                    </label>
+                  )}
                 </div>
                 <label
                   className="cs-field is-wide"

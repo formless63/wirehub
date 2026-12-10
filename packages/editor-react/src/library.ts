@@ -31,7 +31,7 @@
  */
 
 import {
-  LAY_ARRANGEMENT_RING_COUNT,
+  layRingCount,
   validateDb,
   ownStatus,
   viaText,
@@ -1060,6 +1060,20 @@ export function wireDefinitionOf(draft: WireDraft): WireDefinition {
   };
 }
 
+/**
+ * The ring positions the stock form shows. A `ring` lay has one for every
+ * core of the stock (never fewer than it needs); the other arrangements keep
+ * the count they were given.
+ */
+export function laySlots(lay: NonNullable<WireDraft['lay']>, cores: number): string[] {
+  const ring = [...lay.ring];
+  if (lay.arrangement === 'ring') {
+    const size = layRingCount('ring', cores);
+    while (ring.length < size) ring.push('');
+  }
+  return ring;
+}
+
 /** Every core's element path, for the lay-order pickers. */
 export function corePaths(draft: WireDraft): string[] {
   return draft.cores.map((core) => core.id.trim()).filter((id) => id !== '');
@@ -1159,12 +1173,17 @@ export function wireFormIssues(draft: WireDraft): FieldIssue[] {
       say('lay order', `'${duplicate}' is laid twice. Each core sits in one place.`);
     }
     const named = draft.lay.ring.filter((member) => member.trim() !== '').length;
-    const expected = LAY_ARRANGEMENT_RING_COUNT[draft.lay.arrangement];
+    const expected = layRingCount(draft.lay.arrangement, named);
     if (named !== expected) {
       say(
         'lay order',
-        `A ${draft.lay.arrangement} lay has ${expected === 7 ? 'seven' : 'six'} cores in the ring, and this one names ${named}. Fill the ring in, or turn the lay order off.`,
+        draft.lay.arrangement === 'ring'
+          ? `A ring lay has at least three cores in the ring, and this one names ${named}. Fill the ring in, pick the pair arrangement for two, or turn the lay order off.`
+          : `A ${draft.lay.arrangement} lay has ${expected === 7 ? 'seven' : 'six'} cores in the ring, and this one names ${named}. Fill the ring in, or turn the lay order off.`,
       );
+    }
+    if (draft.lay.arrangement === 'ring' && (draft.lay.center.trim() !== '' || (draft.lay.inner ?? []).length > 0)) {
+      say('lay order', 'A ring lay has nothing inside the ring. Clear the centre core, or pick an arrangement that has one.');
     }
   }
 
