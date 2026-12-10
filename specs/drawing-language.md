@@ -42,7 +42,8 @@ every interface on one body draws the same, and the connector only relabels the 
 is chosen in this order, first hit wins:
 
 1. a **depiction** (section 7) filed under the connector id, its body id or the body's
-   `drawing` name, with an anchor for every used pin;
+   `drawing` name, with an anchor for every used pin and, on the schematic, a level for
+   every wire (`specs/depictions.md` section 4);
 2. **drawn art**: a registered connector drawing (section 7) matching the body, its
    `drawing` name or its family, then the base's built-in drawings (D-sub, HD15, mini-DIN,
    DIN) or, for a family drawn in profile that no pack draws, the base's generic plug

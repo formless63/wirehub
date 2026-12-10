@@ -109,9 +109,10 @@ every problem is a typed issue and the renderer degrades to the abstract block.
 
 ## 4. Resolution: drawn or abstract
 
-`resolveDepiction(source, kind, definitionId, requiredIds, alsoTry)` decides for one block,
-where `requiredIds` are the terminals the drawing must land a wire on (the used ones). The
-answer is one status:
+`resolveDepiction(source, kind, definitionId, requiredIds, alsoTry, cableSide)` decides for
+one block, where `requiredIds` are the terminals the drawing must land a wire on (the used
+ones) and `cableSide` is the side of a connector block its wires come in from. The answer
+is one status:
 
 | Status | Meaning |
 | --- | --- |
@@ -120,7 +121,7 @@ answer is one status:
 | `no-usable-view` | no view of the right class (connector: mating face; board: board top) with a frame and resolvable anchors |
 | `unreadable-asset` | the manifest names a file that cannot be read |
 | `unanchored-pin` | a used pin has no anchor (`missing` lists them) |
-| `crowded-anchors` | two used pins sit closer than 1 mm down the (turned) face, so their wires would share a line |
+| `crowded-anchors` | two used pins sit closer than 1 mm down the (turned) face and their wires cannot each be given a level of their own (below) |
 
 Only `drawn` changes the block. Every other status is a fallback with a diagnostic, never an
 exception. An unused pin without an anchor does not matter; a pin shown only because an
@@ -128,7 +129,23 @@ internal link mentions it may go unanchored (its row is dropped, not the whole p
 
 A connector face whose used pins spread more across the face than down it is **turned** a
 quarter clockwise so its long axis runs down the page (as the built-in faces are), and its
-anchors are turned with it. A board that has a native-source (`kicad` or `gerber`) `board-top`, a matching-tier `board-bottom`
+anchors are turned with it.
+
+**Pins that share a level.** A housing with its cavities on a rectangular grid (two rows of
+three, two rows of four) has used pins level with each other whichever way it turns: each
+row's far cavity sits right behind its near one. Such a face is still drawn when every wire
+can have a level of its own. The wire to a pin in the column nearest the cable runs in level
+with it; the wire to a pin behind it runs in between the rows of pins and makes one square
+turn onto its pin. The levels come from the planner the built-in faces use (`planPinLeads`),
+with the same clearances at the magnification a depiction draws at, and each contact is
+taken to be half the closest pin pitch across, since anchors carry no size. The resolved
+depiction lists the jogged pins and their levels (`channels`), and the diagnostic's `detail`
+names them. The block then draws the way a built-in face does (`specs/schematic.md`
+section 4). The face falls back with `crowded-anchors` when any wire would have to pass over
+a pin or another wire, or go round the back of the pin field; when no `cableSide` is given;
+and for a connector mounted on a board, which may be docked beside it facing the other way.
+
+A board that has a native-source (`kicad` or `gerber`) `board-top`, a matching-tier `board-bottom`
 mirroring it and readable vector art for both draws **both faces**, stacked.
 
 The depictions come from a `DepictionSource` (`meta(defId)`, `artwork(defId, view)`): the

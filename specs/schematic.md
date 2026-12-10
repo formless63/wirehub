@@ -83,7 +83,10 @@ A block is one of three, tried in order:
 
 1. **Depicted**: a depiction (`specs/depictions.md`) resolved with an anchor for every used
    pin; ports sit on the true pad positions and their text parks in a gutter tied back by a
-   leader. A two-faced board draws both faces stacked.
+   leader. A two-faced board draws both faces stacked. A connector face whose used pins
+   share a level (a two-row housing) keeps its artwork and lays out as a drawn connector
+   does: a row per pin on the block's cable edge, the wire running on from its row to its
+   pin, in between the rows of pins where it has to (`specs/depictions.md` section 4).
 2. **Drawn connector**: the shared connector art, ports on its pins, each pin's row on the
    block's cable edge with the wire running on to the pin.
 3. **Abstract block**: a pin table. Always correct.

@@ -98,7 +98,8 @@ export interface DiagramPort {
   /**
    * Present only on a **depicted** block, where `x`/`y` is the port's true pad
    * position inside the artwork rather than a row on the outline, so the pin
-   * text lives in a gutter instead of a column.
+   * text lives in a gutter instead of a column. Absent on a depicted face
+   * drawn with rows (see `lead`).
    */
   callout?: DiagramCallout;
   note?: string;
@@ -127,7 +128,9 @@ export interface DiagramPort {
    * 7xo.11): the wire's own run inside the block, page mm, from its `slot`
    * (the row on the block's cable edge the route lands at) on to the drawn
    * pin at `x`/`y` — the points between the two, in order. The pin's text
-   * prints on the row, over the wire.
+   * prints on the row, over the wire. A depicted connector face whose used
+   * pins share a level (a two-row housing) is drawn the same way, its wires
+   * running in between the rows of pins and turning onto them.
    */
   lead?: Point[];
 }

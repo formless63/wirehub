@@ -18,6 +18,9 @@
 import { boardOutlineFromSvg, guideSlots } from './entry-guides.ts';
 import type { BoardPart, DepictionMeta, PadPosition, PinAnchor } from '@wirehub/catalog';
 import type { BoardFacesSource } from './board-faces.ts';
+import { planPinLeads } from './connector-leads.ts';
+import { METRICS as M } from './metrics.ts';
+import { compareTerminalIds } from './text.ts';
 import {
   anchorPads,
   anchorsFor,
@@ -173,8 +176,10 @@ export function pickDepictionView(
  * Resolution
  * ------------------------------------------------------------------ */
 
-/** Used pins of a connector face closer than this, measured down the (turned) face, cannot each have a wire of their own. */
+/** Used pins of a connector face closer than this, measured down the (turned) face, cannot each run a wire in level with themselves. */
 const MIN_PIN_GAP_MM = 1;
+/** Anchors carry no size: a contact is taken to be this share of the closest pin pitch across. */
+const PIN_SHARE_OF_PITCH = 0.5;
 
 /** Why a block that could have been depicted is not. */
 export type DepictionStatus =
@@ -196,6 +201,13 @@ export interface ResolvedDepiction {
   anchors: Record<string, PinAnchor>;
   /** a connector face turned a quarter clockwise (see `DiagramDepiction.turn`); frame and anchors are the turned ones */
   turn?: 90;
+  /**
+   * A connector face whose used pins share a level (a two-row housing): the
+   * pins whose wires cannot run in level with them, each with the level its
+   * wire runs in at instead, artwork units down the (turned) frame, before
+   * one square turn onto the pin. A pin not listed runs in level.
+   */
+  channels?: Record<string, number>;
   /** the build's mounted parts seen in this view, its frame (gerber boards) */
   parts: BoardPart[];
   /**
@@ -222,6 +234,11 @@ export interface DepictionResolution {
  * on — the used ones. A terminal that is only shown because an internal link
  * mentions it may go unanchored: the caller drops that row rather than losing
  * the whole picture.
+ *
+ * `cableSide` is the side of a connector block its wires come in from. With
+ * it, a face whose used pins share a level is still drawn when every wire can
+ * be given a level of its own (`jogChannels`); without it such a face falls
+ * back, as a board always does.
  */
 export function resolveDepiction(
   source: DepictionSource,
@@ -229,6 +246,7 @@ export function resolveDepiction(
   definitionId: string,
   requiredIds: readonly string[],
   alsoTry: readonly string[] = [],
+  cableSide?: 'left' | 'right',
 ): DepictionResolution {
   // the definition's own artwork first, then the art of the physical part it
   // is built on (a connector's body, or the body its `drawing` names): one
@@ -284,15 +302,24 @@ export function resolveDepiction(
     heightUnits = asset.widthUnits;
     placed = Object.fromEntries(Object.entries(anchors).map(([id, a]) => [id, { x: asset.heightUnits! - a.y, y: a.x }]));
   }
+  let channels: Record<string, number> | undefined;
   if (kind === 'connector') {
     // wires leave level with their pins: two used pins closer than a millimetre
     // down the page would run on one line
     const ys = requiredIds.map((id) => placed[id]?.y).filter((y): y is number => y !== undefined).sort((a, b) => a - b);
     const tight = ys.some((y, i) => i > 0 && (y - (ys[i - 1] as number)) * asset.mmPerUnit < MIN_PIN_GAP_MM);
-    if (tight) return { status: 'crowded-anchors', detail: `used pins sit closer than ${MIN_PIN_GAP_MM} mm down the face, so their wires would share a line` };
+    if (tight) {
+      // unless each can be jogged: in at a level of its own, one turn onto the pin
+      channels = cableSide === undefined ? undefined : jogChannels(placed, requiredIds, widthUnits, heightUnits, asset.mmPerUnit, cableSide);
+      if (channels === undefined) {
+        const why = cableSide === undefined ? 'so their wires would share a line' : 'and their wires cannot each be given a level of their own';
+        return { status: 'crowded-anchors', detail: `used pins sit closer than ${MIN_PIN_GAP_MM} mm down the face, ${why}` };
+      }
+    }
   }
   return {
     status: 'drawn',
+    ...(channels === undefined || Object.keys(channels).length === 0 ? {} : { detail: `wires turn onto pin(s) ${Object.keys(channels).sort(compareTerminalIds).join(', ')} from a level of their own` }),
     depiction: {
       defId,
       view,
@@ -302,10 +329,57 @@ export function resolveDepiction(
       mmPerUnit: asset.mmPerUnit,
       anchors: placed,
       ...(turn === undefined ? {} : { turn }),
+      ...(channels === undefined ? {} : { channels }),
       parts: componentsFor(meta, view) ?? [],
       ...(board === undefined ? {} : { board }),
     },
   };
+}
+
+/**
+ * A level for every wire of a face whose used pins share one, or `undefined`
+ * when the face is too tight for that.
+ *
+ * A wire to a pin in the column nearest the cable runs in level with it. One
+ * to a pin behind it would lie on that wire and pass over that pin, so it
+ * runs in between the rows instead and makes one square turn onto its pin:
+ * `planPinLeads`, the planner the built-in faces use, with their clearances
+ * (`M.artLead*`, page mm) at the magnification a depiction draws at. A face
+ * where any wire would have to pass over a pin or another wire, or go round
+ * the back of the pin field (which may be outside a traced housing), gets no
+ * answer and falls back.
+ *
+ * Worked in millimetres; returns only the jogged pins, each with its level in
+ * artwork units.
+ */
+function jogChannels(
+  anchors: Record<string, PinAnchor>,
+  requiredIds: readonly string[],
+  widthUnits: number,
+  heightUnits: number,
+  mmPerUnit: number,
+  cableSide: 'left' | 'right',
+): Record<string, number> | undefined {
+  const pins = Object.entries(anchors)
+    .map(([terminal, anchor]) => ({ terminal, x: anchor.x * mmPerUnit, y: anchor.y * mmPerUnit }))
+    .sort((a, b) => compareTerminalIds(a.terminal, b.terminal));
+  let pitch = Number.POSITIVE_INFINITY;
+  for (let i = 0; i < pins.length; i += 1) {
+    for (let k = i + 1; k < pins.length; k += 1) {
+      const d = Math.hypot(pins[i]!.x - pins[k]!.x, pins[i]!.y - pins[k]!.y);
+      if (d > 0 && d < pitch) pitch = d;
+    }
+  }
+  const r = Number.isFinite(pitch) ? (pitch * PIN_SHARE_OF_PITCH) / 2 : 0;
+  const step = M.artLeadStep / M.depictionScale;
+  const leads = planPinLeads(
+    { width: widthUnits * mmPerUnit, height: heightUnits * mmPerUnit, pins: pins.map((pin) => ({ ...pin, r })) },
+    new Set(requiredIds),
+    { side: cableSide, clearance: M.artLeadClearance / M.depictionScale, gap: M.artLeadGap / M.depictionScale, step },
+  );
+  if (leads.some((lead) => lead.blocked || lead.behind !== undefined)) return undefined;
+  const jogged = leads.filter((lead) => Math.abs(lead.channel - lead.y) >= step / 2);
+  return Object.fromEntries(jogged.map((lead) => [lead.terminal, lead.channel / mmPerUnit]));
 }
 
 /**

@@ -18,7 +18,21 @@
  * runs), candidates are tried nearest-first in a fixed order.
  */
 
-import type { ConnectorArt, ConnectorPinArt } from './connector-art.ts';
+import type { ConnectorPinArt } from './connector-art.ts';
+
+/** A pin as the planner sees it: where it sits and how much room it takes. */
+export type PinFieldPin = Pick<ConnectorPinArt, 'terminal' | 'x' | 'y' | 'r' | 'width' | 'height'>;
+
+/**
+ * What the planner needs of a drawing: its frame and its pins, in one unit.
+ * The shared connector art is one (art units); a depicted face's anchors are
+ * another (`depictions.ts`, millimetres).
+ */
+export interface PinField {
+  width: number;
+  height: number;
+  pins: readonly PinFieldPin[];
+}
 
 /** One used pin's run, art units: in level at `channel`, then onto the pin. */
 export interface PinLead {
@@ -50,7 +64,7 @@ export interface PinLeadOptions {
 }
 
 /** Half extents of a drawn pin, art units. */
-function halfSize(pin: ConnectorPinArt): { hw: number; hh: number } {
+function halfSize(pin: PinFieldPin): { hw: number; hh: number } {
   if (pin.width !== undefined && pin.height !== undefined) return { hw: pin.width / 2, hh: pin.height / 2 };
   const r = pin.r ?? 1.5;
   return { hw: r, hh: r };
@@ -63,7 +77,7 @@ const between = (value: number, a: number, b: number): boolean => value > Math.m
  * wire lands on; a used id the drawing has no pin for is skipped (the caller
  * checks coverage before drawing at all).
  */
-export function planPinLeads(art: ConnectorArt, used: ReadonlySet<string>, options: PinLeadOptions): PinLead[] {
+export function planPinLeads(art: PinField, used: ReadonlySet<string>, options: PinLeadOptions): PinLead[] {
   const edge = options.side === 'right' ? art.width : 0;
   const reach = (pin: { x: number }): number => Math.abs(edge - pin.x);
   const wanted = art.pins
@@ -74,7 +88,7 @@ export function planPinLeads(art: ConnectorArt, used: ReadonlySet<string>, optio
   // a blocked pin with nothing behind it (an HD15's far row)
   // can be reached from the back of the field instead: plan every other pin
   // without it, bring it round, and keep whichever plan blocks fewer runs
-  const farmost = (pin: ConnectorPinArt): boolean =>
+  const farmost = (pin: PinFieldPin): boolean =>
     !art.pins.some((other) => other !== pin && reach(other) > reach(pin) + halfSize(pin).hw);
   const stuck = new Set(
     wanted
@@ -85,7 +99,7 @@ export function planPinLeads(art: ConnectorArt, used: ReadonlySet<string>, optio
   if (stuck.size === 0) return direct;
   let front = placeInFront(art, wanted.filter((pin) => !stuck.has(pin.terminal)), options);
   // with the others settled, a stuck pin may come in clear after all
-  const behind: ConnectorPinArt[] = [];
+  const behind: PinFieldPin[] = [];
   for (const pin of wanted.filter((item) => stuck.has(item.terminal))) {
     const tried = placeInFront(art, [pin], options, front);
     if (tried[tried.length - 1]!.blocked) behind.push(pin);
@@ -95,7 +109,7 @@ export function planPinLeads(art: ConnectorArt, used: ReadonlySet<string>, optio
   // lane, so the lanes nest instead of crossing each other's stubs
   const top = Math.min(...art.pins.map((pin) => pin.y));
   const bottom = Math.max(...art.pins.map((pin) => pin.y));
-  const edgeward = (pin: ConnectorPinArt): number => Math.min(pin.y - top, bottom - pin.y);
+  const edgeward = (pin: PinFieldPin): number => Math.min(pin.y - top, bottom - pin.y);
   behind.sort((a, b) => edgeward(a) - edgeward(b) || a.y - b.y);
   const round = placeBehind(art, behind, front, options);
   const blockedIn = (leads: readonly PinLead[]): number => leads.filter((lead) => lead.blocked).length;
@@ -106,8 +120,8 @@ export function planPinLeads(art: ConnectorArt, used: ReadonlySet<string>, optio
 
 /** Each pin in `wanted`, in order: run in across the face, one turn onto it. */
 function placeInFront(
-  art: ConnectorArt,
-  wanted: readonly ConnectorPinArt[],
+  art: PinField,
+  wanted: readonly PinFieldPin[],
   options: PinLeadOptions,
   prior: readonly PinLead[] = [],
 ): PinLead[] {
@@ -184,8 +198,8 @@ function placeInFront(
  * charged for every crossing, so none cross. `placed` plus the new runs.
  */
 function placeBehind(
-  art: ConnectorArt,
-  stuck: readonly ConnectorPinArt[],
+  art: PinField,
+  stuck: readonly PinFieldPin[],
   placed: readonly PinLead[],
   options: PinLeadOptions,
 ): PinLead[] {

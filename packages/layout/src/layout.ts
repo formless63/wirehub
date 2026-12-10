@@ -208,19 +208,23 @@ interface BlockPlan {
   docks: string[];
   /** a connector drawn as itself */
   art?: ArtPlan;
+  /**
+   * A depicted face whose used pins share a level (`ResolvedDepiction.channels`):
+   * drawn the way a built-in face is, a row per pin on the cable edge and each
+   * wire running on from its row to its pin, instead of level wires and a
+   * callout gutter.
+   */
+  rows?: LeadPlan;
 }
 
 /**
- * A connector block drawn as the shared connector art,
- * every coordinate relative to the block's top-left corner: the drawing on
- * the far side, a row per used pin on the cable side (its number and signal
- * printed over its wire), and between them the fan each wire takes from its
- * row to the level it crosses the drawing at (`connector-leads.ts`).
+ * A face with a row per used pin on the block's cable side (its number and
+ * signal printed over its wire) and, between the rows and the drawing, the
+ * fan each wire takes from its row to the level it crosses the drawing at
+ * (`connector-leads.ts`). Every coordinate is relative to the block's
+ * top-left corner.
  */
-interface ArtPlan {
-  art: ConnectorArt;
-  def: ConnectorDefinition;
-  body?: ConnectorBody;
+interface LeadPlan {
   /** page mm per art unit */
   scale: number;
   leads: Map<string, PinLead>;
@@ -230,9 +234,16 @@ interface ArtPlan {
   artY: number;
   artW: number;
   artH: number;
-  captionY: number;
   idW: number;
   labelW: number;
+}
+
+/** A connector block drawn as the shared connector art: the drawing on the far side of its rows. */
+interface ArtPlan extends LeadPlan {
+  art: ConnectorArt;
+  def: ConnectorDefinition;
+  body?: ConnectorBody;
+  captionY: number;
 }
 
 /** `id` for a pad, `prefix.id` for an integrated pin, plus the label if it says more. */
@@ -626,10 +637,11 @@ export function layoutSchematic(
     def: string,
     ports: readonly PortPlan[],
     alsoTry: readonly string[] = [],
+    cableSide?: Side,
   ): ResolvedDepiction | undefined => {
     if (depictionSource === undefined) return undefined;
     const required = ports.filter((port) => port.used).map((port) => port.terminal);
-    const resolution = resolveDepiction(depictionSource, kind, def, required, alsoTry);
+    const resolution = resolveDepiction(depictionSource, kind, def, required, alsoTry, cableSide);
     depictions.push({
       instance: id,
       def,
@@ -858,7 +870,15 @@ export function layoutSchematic(
           integrated: [],
           footnotes:
             unused.length === 0 ? [] : [`pins not used: ${summarizeIds(unused)}`],
-          depiction: planDepiction('connector', instance.id, instance.def, cable, bodyArtKeys(db, definition)),
+          depiction: planDepiction(
+            'connector',
+            instance.id,
+            instance.def,
+            cable,
+            bodyArtKeys(db, definition),
+            // a connector mounted on a board may dock beside it facing the other way: no jogged face for it
+            mounts.has(instance.id) ? undefined : cableSideOf(zone, instance.id),
+          ),
         },
         cableSideOf(zone, instance.id),
       ),
@@ -1566,7 +1586,7 @@ export function layoutSchematic(
       emit(plan.cable, cableGeometry, plan.cableSide);
       emit(plan.integrated, integratedGeometry, integratedSide);
     } else {
-      const drawn = materialiseSingleView(plan, rect);
+      const drawn = plan.rows === undefined ? materialiseSingleView(plan, rect) : materialiseRows(plan, plan.rows, rect);
       ports.push(...drawn.ports);
       depiction = drawn.depiction;
     }
@@ -1696,11 +1716,8 @@ export function layoutSchematic(
 
   /* --- 7c · a connector drawn as itself --------- */
 
-  const materialiseArt = (
-    plan: BlockPlan,
-    drawing: ArtPlan,
-    rect: Rect,
-  ): { ports: DiagramPort[]; art: DiagramConnectorArt } => {
+  /** The ports of a face drawn with rows: each wire from its row, across the drawing, onto its pin. */
+  const leadPorts = (plan: BlockPlan, drawing: LeadPlan, rect: Rect): DiagramPort[] => {
     const right = plan.cableSide === 'right';
     const edgeX = right ? rect.x + rect.w : rect.x;
     const idX = right ? edgeX - M.blockPad : edgeX + M.blockPad;
@@ -1759,6 +1776,18 @@ export function layoutSchematic(
         instance: plan.id,
       };
     }
+    return ports;
+  };
+
+  const materialiseArt = (
+    plan: BlockPlan,
+    drawing: ArtPlan,
+    rect: Rect,
+  ): { ports: DiagramPort[]; art: DiagramConnectorArt } => {
+    const artLeft = rect.x + drawing.artX;
+    const artTop = rect.y + drawing.artY;
+    const round = (value: number): number => Math.round(value * 100) / 100;
+    const ports = leadPorts(plan, drawing, rect);
     const used = new Set(plan.cable.map((port) => port.terminal));
     const { art } = drawing;
     return {
@@ -1780,6 +1809,30 @@ export function layoutSchematic(
           y: round(rect.y + drawing.captionY),
         },
         approximate: art.approximate,
+      },
+    };
+  };
+
+  /** A depicted face whose used pins share a level: its artwork, drawn with rows as a built-in face is. */
+  const materialiseRows = (
+    plan: BlockPlan,
+    drawing: LeadPlan,
+    rect: Rect,
+  ): { ports: DiagramPort[]; depiction: DiagramDepiction } => {
+    const art = plan.depiction!;
+    const round = (value: number): number => Math.round(value * 100) / 100;
+    return {
+      ports: leadPorts(plan, drawing, rect),
+      depiction: {
+        defId: art.defId,
+        view: art.view,
+        kind: art.kind,
+        rect: { x: round(rect.x + drawing.artX), y: round(rect.y + drawing.artY), w: round(drawing.artW), h: round(drawing.artH) },
+        scale: drawing.scale,
+        widthUnits: art.widthUnits,
+        heightUnits: art.heightUnits,
+        ...(art.turn === undefined ? {} : { turn: art.turn }),
+        ...(art.parts.length === 0 ? {} : { parts: art.parts }),
       },
     };
   };
@@ -3589,6 +3642,25 @@ function finishDepictedPlan(
     .filter((port) => depiction.anchors[port.terminal] === undefined)
     .map((port) => port.terminal);
 
+  // used pins that share a level: a row per pin and a wire from each row to
+  // its pin, at the level the resolver found for it
+  let rows: ReturnType<typeof planLeadRows> | undefined;
+  if (input.kind === 'connector' && depiction.channels !== undefined && cable.length > 0 && integrated.length === 0) {
+    const leads = new Map<string, PinLead>();
+    for (const port of cable) {
+      const anchor = depiction.anchors[port.terminal]!;
+      leads.set(port.terminal, {
+        terminal: port.terminal,
+        x: anchor.x,
+        y: anchor.y,
+        channel: depiction.channels[port.terminal] ?? anchor.y,
+        blocked: false,
+      });
+    }
+    const headed = { title: input.title, ...(input.subtitle === undefined ? {} : { subtitle: input.subtitle }), cable, cableSide };
+    rows = planLeadRows(headed, leads, artScale, artWidth, artHeight, 0);
+  }
+
   const texts = [...cable, ...integrated].map((port) => calloutText(port));
   const gutterWidth = maxTextWidth(texts, M.fontCallout);
 
@@ -3626,8 +3698,8 @@ function finishDepictedPlan(
     integratedLabelW: 0,
     corridor: 0,
     headerHeight,
-    width,
-    height,
+    width: rows?.width ?? width,
+    height: rows?.height ?? height,
     column: 'left',
     x: 0,
     y: 0,
@@ -3635,8 +3707,9 @@ function finishDepictedPlan(
     artScale,
     artWidth,
     artHeight,
-    gutterWidth,
+    gutterWidth: rows === undefined ? gutterWidth : 0,
     docks: [],
+    ...(rows === undefined ? {} : { rows: rows.plan }),
   };
 }
 
@@ -3675,9 +3748,28 @@ function planConnectorArt(
     step: M.artLeadStep / scale,
   });
   const leads = new Map(leadList.map((lead) => [lead.terminal, lead]));
-  const artW = art.width * scale;
-  const artH = art.height * scale;
+  const rows = planLeadRows(plan, leads, scale, art.width * scale, art.height * scale, M.artCaption);
+  return {
+    art: { art, def, ...(body === undefined ? {} : { body }), ...rows.plan, captionY: rows.plan.artY - 1.2 },
+    width: rows.width,
+    height: rows.height,
+  };
+}
 
+/**
+ * Lay out a face drawn with rows: the drawing at `artW` by `artH` under
+ * `caption` mm of room for its caption, a row per used pin as near level with
+ * its wire's run as the row pitch allows, and a fan between them wide enough
+ * that the wires' slants stay readable. Sizes the block.
+ */
+function planLeadRows(
+  plan: Pick<BlockPlan, 'title' | 'subtitle' | 'cable' | 'cableSide'>,
+  leads: Map<string, PinLead>,
+  scale: number,
+  artW: number,
+  artH: number,
+  caption: number,
+): { plan: LeadPlan; width: number; height: number } {
   // pin numbers print semibold: `shell`, `sleeve` outrun the regular-weight table
   const idW = Math.max(M.pinIdWidth, maxTextWidth(plan.cable.map((port) => port.displayId), M.fontPin, 'bold') + 2);
   const labelW = maxTextWidth(plan.cable.map((port) => port.label), M.fontPin);
@@ -3690,8 +3782,8 @@ function planConnectorArt(
       (leads.get(x.terminal)?.channel ?? 0) - (leads.get(y.terminal)?.channel ?? 0) ||
       compareTerminalIds(x.terminal, y.terminal),
   );
-  const contentH = Math.max(artH + M.artCaption, rows.length * M.portPitch);
-  const artY = bodyTop + M.artCaption + (contentH - M.artCaption - artH) / 2;
+  const contentH = Math.max(artH + caption, rows.length * M.portPitch);
+  const artY = bodyTop + caption + (contentH - caption - artH) / 2;
   // rows want to sit level with their pin's run, but never closer than the
   // row pitch: one pass down for the pitch, one back up for the bottom edge
   const want = (terminal: string): number => artY + (leads.get(terminal)?.channel ?? 0) * scale;
@@ -3719,25 +3811,7 @@ function planConnectorArt(
   const height = bodyTop + contentH + M.depictionPad;
   // the drawing sits against the fan; a wide title leaves its slack beyond it
   const artX = plan.cableSide === 'right' ? width - M.blockPad - rowsW - fanW - artW : M.blockPad + rowsW + fanW;
-  return {
-    art: {
-      art,
-      def,
-      ...(body === undefined ? {} : { body }),
-      scale,
-      leads,
-      rowY,
-      artX,
-      artY,
-      artW,
-      artH,
-      captionY: artY - 1.2,
-      idW,
-      labelW,
-    },
-    width,
-    height,
-  };
+  return { plan: { scale, leads, rowY, artX, artY, artW, artH, idW, labelW }, width, height };
 }
 
 function finishBlockPlan(input: BlockPlanInput, cableSide: Side): BlockPlan {

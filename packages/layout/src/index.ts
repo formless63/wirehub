@@ -43,7 +43,7 @@ export type {
   PinForm,
 } from './connector-art.ts';
 export { planPinLeads } from './connector-leads.ts';
-export type { PinLead, PinLeadOptions } from './connector-leads.ts';
+export type { PinField, PinFieldPin, PinLead, PinLeadOptions } from './connector-leads.ts';
 export { crossSectionLayout } from './cross-section.ts';
 export { BARE_END, coreConstruction, stripFromPractice, stripPresets, wireModel } from './wire-model.ts';
 export type {
