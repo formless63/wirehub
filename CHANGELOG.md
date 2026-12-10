@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.10.0](https://github.com/formless63/wirehub/compare/v0.9.0...v0.10.0) (2026-12-10)
+
+
+### Features
+
+* PLM items, change orders, search API and the one-page drawing sheet ([271cd05](https://github.com/formless63/wirehub/commit/271cd05eecebfbac8feeb1ca3554e2058b8ad1ef))
+
 ## [0.9.0](https://github.com/formless63/wirehub/compare/v0.8.0...v0.9.0) (2026-10-30)
 
 
