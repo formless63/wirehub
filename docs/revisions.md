@@ -124,6 +124,11 @@ optional comment; unresolved errors need an acknowledgement) or approving it (ap
 released version never changes and cannot be unlocked; a change is a new version. **Mark target**
 names a saved version a working target of the next release (what a sample batch was built from).
 
+Through the API a version is saved with `POST /api/designs/:id/versions` (`{ note }`), which requires
+`If-Match` with the working copy's `ETag` from `GET /api/designs/:id` (428 without it, 409 when the
+working copy changed since). Releasing quotes the version's own tag instead. The routes are listed
+in `specs/design-versions.md`, "API".
+
 Labels are derived from the design's version list (`revisionLabels`, `@wirehub/model`) under the
 scheme in Settings › Engineering, **Revision labels**:
 

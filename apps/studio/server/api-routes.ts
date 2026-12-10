@@ -107,6 +107,21 @@ const SUMMARIES: Readonly<Record<string, string>> = {
   'POST /api/print/mechanicals/:id': 'Slice a mechanical part for printing (a job)',
 };
 
+/**
+ * POSTs that act on a version of something and are refused (428) without `If-Match`: saving a
+ * design revision quotes the working copy's ETag, the steps on a saved revision quote its tag, and
+ * a model upload quotes the link's ETag (`GET /api/models/:kind/:id` answers one for a record with
+ * no link yet). Every PUT and DELETE takes the header too.
+ */
+const IF_MATCH_POSTS: ReadonlySet<string> = new Set([
+  'POST /api/designs/:id/versions',
+  'POST /api/designs/:id/versions/:rev/unlock',
+  'POST /api/designs/:id/versions/:rev/lock',
+  'POST /api/designs/:id/versions/:rev/release',
+  'POST /api/designs/:id/versions/:rev/approve',
+  'POST /api/models/:kind/:id/upload',
+]);
+
 /** A POST whose last segment is one of these is that action on what the path names before it. */
 const ACTIONS = new Set(['acquire', 'heartbeat', 'release', 'request', 'decline', 'takeover', 'accept', 'reopen', 'preview', 'run', 'pick', 'install', 'restart', 'retry', 'receive', 'undo', 'confirm', 'adopt', 'rotate-key', 'migrate-images', 'strip-photo-metadata']);
 
@@ -269,8 +284,9 @@ export function openApiDocument(table: readonly RouteSpec[], info: { version?: s
       ]),
       ...(spec.dryRun === 'previews' ? [{ name: 'dryRun', in: 'query', required: false, schema: { enum: ['1'] }, description: 'Run up to the commit and write nothing; answers what would change.' }] : []),
     ];
+    const needsIfMatch = IF_MATCH_POSTS.has(`${spec.method} ${spec.path}`);
     const headers = [
-      ...(spec.method === 'PUT' || spec.method === 'DELETE' ? [{ name: 'If-Match', in: 'header', required: false, schema: { type: 'string' }, description: 'The ETag you read; a stale one answers 412/409 and writes nothing.' }] : []),
+      ...(spec.method === 'PUT' || spec.method === 'DELETE' || needsIfMatch ? [{ name: 'If-Match', in: 'header', required: needsIfMatch, schema: { type: 'string' }, description: 'The ETag you read (`*` for whatever is stored). Without it the answer is 428, with a stale one 409; nothing is written.' }] : []),
       ...(spec.idempotent ? [{ name: 'Idempotency-Key', in: 'header', required: false, schema: { type: 'string', maxLength: 200 }, description: 'Retry safely: the same key and body within 24 h answer the first answer; another body with the key answers 409.' }] : []),
     ];
     const write = spec.method !== 'GET';

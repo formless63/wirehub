@@ -119,8 +119,11 @@ same two fields. A file-backend hub answers `501`; use `/api/v1/items?q=` there.
 Write only what is yours (an ERP item number as a customer number, a status attribute), and send
 the version you read:
 
-- **`If-Match`**: every `PUT` and `DELETE` takes the `ETag` you read; a stale one is refused with
-  nothing written. Read again, re-apply, retry.
+- **`If-Match`**: every `PUT` and `DELETE` takes the `ETag` you read, and so do the `POST`s that
+  act on a version of something (the table below). Without the header the answer is `428`; with a
+  stale one it is `409`. Nothing is written either way: read again, re-apply, retry. `If-Match: *`
+  means "whatever is stored" and is for a script that intends to overwrite. The OpenAPI document
+  marks the header required on those `POST`s.
 - **`Idempotency-Key`**: send one on every `POST` (a UUID per intended action). If the connection
   drops and you retry with the same key and the same body within 24 hours, the hub answers the
   first answer again (`Idempotent-Replayed: true`) instead of creating a second design, item,
@@ -131,6 +134,14 @@ the version you read:
 - **`POST /api/v1/batch`**: several writes as one change set, all or nothing.
 - **`?dryRun=1`**: run a write up to its commit and see what would change, with nothing written
   (the routes that can preview are marked in the OpenAPI document).
+
+Three writes have a precondition that is easy to miss:
+
+| Route | What it needs |
+| --- | --- |
+| `POST /api/v1/designs/<id>/versions` `{ note }` | `If-Match` with the working copy's `ETag` from `GET /api/v1/designs/<id>`. A revision captures the stored working copy, so the request says which one it saw. The other version steps (`unlock`, `lock`, `release`, `approve`) quote the revision's own tag, the `ETag` of `GET /api/v1/designs/<id>/versions/<rev>` (`specs/design-versions.md`, "API"). |
+| `POST /api/v1/models/<kind>/<id>/upload` `{ name, data }` | `If-Match` with the model link's `ETag` from `GET /api/v1/models/<kind>/<id>`, as do `PUT` and `DELETE` on the same address. The `GET` answers an `ETag` even when the record has no model yet (`"link": null`), and a first upload sends that one. |
+| `PUT /api/v1/drawings/<id>` | The drawing fields themselves as the body: `{ "title": "…", "revision": "B", "remarks": ["…"] }`. `GET` answers them wrapped (`{ "meta": { … }, "photo": "…" }`), but a `PUT` of that wrapper is refused with `422` (`'meta' is not a drawing field.`), as is any other key that is not a drawing field. The body replaces every field: one left out is removed, so send back what you read with your change applied. `If-Match` is the `ETag` of the `GET`; the photo has its own `PUT /api/v1/drawings/<id>/photo` under the same `ETag`. |
 
 ## Agents
 

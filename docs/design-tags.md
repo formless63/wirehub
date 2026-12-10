@@ -14,6 +14,9 @@ order, then add a tag to see one phase.
 
 - Letters, digits, spaces, dash, underscore, dot or slash, starting with a letter or digit, at
   most 40 characters (`@wirehub/model` `design-tags.ts`; the `invalid-tags` check).
+- Nothing else: a colon, comma, `#`, `@` or an accented letter makes the tag invalid, and the save is
+  refused (`invalid-tags`). Write a namespaced tag with a slash or a dot (`platform/x`, not
+  `platform:x`).
 - At most 50 tags on one design. A tag is kept as written: `Phase 1` and `phase 1` are two tags.
 - Set one design's tags in the editor (the Notes panel, **Design tags**, comma-separated), or many
   designs' at once from the Designs list (below).

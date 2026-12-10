@@ -70,4 +70,15 @@ describe('the route table', () => {
     const ids = operations.map((op) => op.operationId);
     expect(new Set(ids).size).toBe(ids.length);
   });
+
+  it('marks If-Match required on the POSTs that are refused without it', () => {
+    const doc = openApiDocument(table) as { paths: Record<string, Record<string, { parameters?: { name: string; in: string; required: boolean }[] }>> };
+    const ifMatch = (path: string, method: string) => doc.paths[path]?.[method]?.parameters?.find((p) => p.in === 'header' && p.name === 'If-Match');
+    expect(ifMatch('/designs/{id}/versions', 'post')?.required).toBe(true);
+    expect(ifMatch('/designs/{id}/versions/{rev}/release', 'post')?.required).toBe(true);
+    expect(ifMatch('/models/{kind}/{id}/upload', 'post')?.required).toBe(true);
+    // a POST that creates has nothing to quote
+    expect(ifMatch('/designs', 'post')).toBeUndefined();
+    expect(ifMatch('/designs/{id}', 'put')).toBeDefined();
+  });
 });
