@@ -58,8 +58,10 @@ Paths use absolute `M L H V Z` only (the parser the faces use). A record is chec
 
 1. a mechanical instance attached to the connector (its mold, hood or shell): `<mold>.<connector>`
    (one mold over plugs that differ), then the mold's id (`overmold-minidin9`). A connector with a
-   shell or mold attached that has no profile draws the generic outline: the connector's own art
-   would show another part;
+   part attached that covers it and has no profile draws the generic outline: the connector's own
+   art would show another part. A part covers its connector when its record is of kind `shell` or
+   `boot`, or has a mold body (`mould`). Any other attached part with no profile (a label sleeve, a
+   wedgelock, a jackscrew, a crimp contact) is passed over, and the lookup goes on to 2;
 2. the connector's definition id, then its body id;
 3. for a breakout: its mold's definition id;
 4. the **generic outline**: a plain plug (grip, body, bare mating stub) or a plain mold block,

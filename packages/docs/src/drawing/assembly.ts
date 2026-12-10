@@ -13,7 +13,7 @@
  * Deterministic: no clock, no randomness; coordinates are rounded.
  */
 
-import { breakoutsOf, findConnector, findWire, type CableDesign, type Db } from '@wirehub/model';
+import { breakoutsOf, findConnector, findMechanical, findWire, type CableDesign, type Db, type MechanicalDefinition } from '@wirehub/model';
 
 import { PLEX_MONO_STACK, plexWidth } from '../frame/measure.ts';
 import { escapeHtml } from '../text.ts';
@@ -113,10 +113,20 @@ function alongLead(x1: number, y1: number, x2: number, y2: number, t: number): {
 const ROUND = new Set(['rca', 'bnc', '3.5mm', 'trs', '2.5mm']);
 
 /**
+ * Whether an attached mechanical covers its connector, so that the connector's own art would show
+ * another part: a shell or hood (`kind: 'shell'`), a boot, or a mold body (`mould`). A label
+ * sleeve, a wedgelock, a jackscrew or a crimp contact is attached too, and hides nothing.
+ */
+function encloses(def: MechanicalDefinition | undefined): boolean {
+  return def !== undefined && (def.kind === 'shell' || def.kind === 'boot' || def.mould !== undefined);
+}
+
+/**
  * The line art of a connector port: its attached mold or hood (that mold over this connector first,
  * `<mold>.<connector>`, for a mold shared by several plugs), then the connector, then its body;
- * else generic. A port with a shell or mold attached that has no art is generic too: the
+ * else generic. A port with a shell, boot or mold attached that has no art is generic too: the
  * connector's own art would show another part (a contract mold over an in-house printed shell).
+ * Any other attached part with no art (a label sleeve) leaves the connector's own art in place.
  */
 function portProfile(port: DrawingPort, design: CableDesign, db: Db): { art: ProfileView; generic: boolean; mold?: string } {
   const def = port.connectorDef === undefined ? undefined : findConnector(db, port.connectorDef);
@@ -126,7 +136,7 @@ function portProfile(port: DrawingPort, design: CableDesign, db: Db): { art: Pro
     const art = registeredProfile(`${m.def}.${port.connectorDef}`) ?? registeredProfile(m.def);
     if (art !== undefined) return { art: profileView(art), generic: false, mold: m.id };
   }
-  if (attached.length > 0) return generic;
+  if (attached.some((m) => encloses(findMechanical(db, m.def)))) return generic;
   for (const key of [port.connectorDef, def?.body]) {
     const art = key === undefined ? undefined : registeredProfile(key);
     if (art !== undefined) return { art: profileView(art), generic: false };
