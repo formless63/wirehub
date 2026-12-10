@@ -1514,14 +1514,16 @@ export function deriveDrawing(design: CableDesign, db: Db, meta: DrawingMeta = {
       });
     }
   }
-  // the breakout mold itself: "OVERMOLD BREAKOUT", one line per mold part number (one per mold
-  // for a revision released before, `rules: 'before-assembly'`)
+  // the breakout mold itself, named as the other molds are (its part number, else its record's
+  // name: a heat-shrink boot is not an overmold), "OVERMOLD BREAKOUT" only when its record is
+  // missing; one line per material (one per mold for a revision released before,
+  // `rules: 'before-assembly'`)
   const breakoutLines = new Map<string, number>();
   for (const breakout of breakoutsOf(design)) {
     const mold = breakout.mould === undefined ? undefined : (design.instances.mechanical ?? []).find((m) => m.id === breakout.mould);
     if (mold === undefined) continue;
     const def = findMechanical(db, mold.def);
-    const material = meta.materials?.[mold.id] ?? (def?.partNumber ?? 'OVERMOLD BREAKOUT');
+    const material = meta.materials?.[mold.id] ?? def?.partNumber ?? (def?.label?.trim() || 'OVERMOLD BREAKOUT');
     if (meta.rules === 'before-assembly') bom.push({ n: bom.length + 1, reference: 'MOLD', material, qty: String(mold.qty) });
     else breakoutLines.set(material, (breakoutLines.get(material) ?? 0) + mold.qty);
   }

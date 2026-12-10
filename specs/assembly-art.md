@@ -127,7 +127,7 @@ breakouts, BOM, lengths) plus the design's mechanical instances, so the two can 
   record, each instance (or its mold) carrying its own `ringColor`, and one BOM line.
 - **Callouts.** Each plug gets its designator; each part a balloon with its BOM line number from
   sheet 1 (plug, mold, cable, lead), leaders to the part, balloons on one row above and one below
-  the drawing, pushed apart so none overlap. A mold's balloon also prints its part number.
+  the drawing, pushed apart so none overlap. A mold's balloon also prints its part number, else its name.
 - **Dimensions.** The overall length above the whole assembly, tip to tip, one line per length
   variant (as sheet 1 prints them); each whip's and leg's length along it. Part sizes are not
   dimensioned: they come from the part's own drawing.
@@ -236,7 +236,9 @@ HTML and PDF carry every sheet. Drawn on the first sheet, every plug is drawn, s
 that some are not goes.
 
 **BOM.** Identical molds share a line, as connectors do: `P3, P4, P5 MOLD | 3P-… | 3`, and breakout
-molds of one part number one `MOLD` line with their count. A mold placed along a segment is not its
+molds of one part number one `MOLD` line with their count. A breakout's mold reads as its part
+number, else its record's name (`MOLD | Heat-shrink breakout boot | 1`), and as `OVERMOLD BREAKOUT`
+only when the library has no record for it. A mold placed along a segment is not its
 plug's mold: its own line, `RETAINER | <part number, else its name> | <count>`, after the other
 molds, identical ones sharing it (since `bands-7`, where it read `INLINE MOLD`, as a `bands-7`
 release keeps; a `bands-6` release keeps it as `P2 MOLD`, the plug at the end of its leg). Plug lines group by their material text
