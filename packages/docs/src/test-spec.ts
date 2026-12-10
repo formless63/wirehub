@@ -31,7 +31,9 @@ import {
   hasSubassemblies,
   resolveTerminal,
   subassemblyPorts,
+  terminalKey,
   terminalName,
+  throughPairs,
   findPcba,
   isGroundSignal,
   kindOfSignal,
@@ -49,6 +51,7 @@ import {
   type Net,
   type Passage,
   type ResolvedTerminal,
+  type TerminalRef,
 } from '@wirehub/model';
 
 import {
@@ -966,6 +969,23 @@ function deriveOpens(design: CableDesign, db: Db, nets: Net[]): OpenCheck[] {
 
   const out: OpenCheck[] = [];
 
+  // a conductor that passes through a breakout carries on along its leg: the
+  // end to compare with is the far end of the whole run, not the mould
+  const through = new Map<string, TerminalRef>();
+  for (const pair of throughPairs(design, db)) {
+    through.set(terminalKey(pair.from), pair.to);
+    through.set(terminalKey(pair.to), pair.from);
+  }
+  const farEnd = (instance: string, path: string, end: 'a' | 'b'): string => {
+    const seen = new Set<string>();
+    let key = terminalKey({ instance, terminal: path, end: end === 'a' ? 'b' : 'a' });
+    for (let peer = through.get(key); peer !== undefined && !seen.has(key); peer = through.get(key)) {
+      seen.add(key);
+      key = terminalKey({ instance: peer.instance, terminal: peer.terminal, end: peer.end === 'a' ? 'b' : 'a' });
+    }
+    return key;
+  };
+
   for (const segment of design.instances.segments) {
     const byPath = new Map<string, ResolvedTerminal[]>();
     for (const terminal of unwired) {
@@ -975,9 +995,10 @@ function deriveOpens(design: CableDesign, db: Db, nets: Net[]): OpenCheck[] {
       else bucket.push(terminal);
     }
     for (const [path, open] of [...byPath.entries()].sort((x, y) => compareStrings(x[0], y[0]))) {
-      // a segment path has one terminal per end
-      const bothOpen = open.length === 2;
       for (const terminal of open) {
+        // a segment path has one terminal per end; the conductor's other end is
+        // this segment's, or the far end of the run when it passes through a breakout
+        const bothOpen = terminal.end === undefined ? open.length === 2 : unwiredKeys.has(farEnd(terminal.instance, path, terminal.end));
         const noteIndex = noteIndexReferencingTerminal(design, {
           instance: terminal.instance,
           terminal: terminal.terminal,

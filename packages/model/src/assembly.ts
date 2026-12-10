@@ -10,6 +10,7 @@
 
 import { connectionJoints } from './pin-bonds.ts';
 import { isFoilPath, screenTerminations } from './bonds.ts';
+import { throughPairs } from './breakouts.ts';
 import { findWire, type CableDesign, type Db } from './model.ts';
 import type { Net } from './nets.ts';
 import { kindOfSignal, signalOf } from './signals.ts';
@@ -111,15 +112,21 @@ export function assemblySideOf(design: CableDesign, instanceId: string): Assembl
 /**
  * The terminals a design leaves unwired: no joint names them, and (for a
  * screen) no landed pigtail or landed bonded mass terminates them at that
- * end. Pigtail terminals and foil screens (trimmed back, never indicated)
- * are never listed. Instance order, then terminal order as
- * `terminalsOf` gives it.
+ * end. A conductor that passes through a breakout uncut is one conductor
+ * (`throughPairs`), so neither its trunk end nor its leg end at the mould is
+ * an end at all, and neither is listed. Pigtail terminals and foil screens
+ * (trimmed back, never indicated) are never listed. Instance order, then
+ * terminal order as `terminalsOf` gives it.
  */
 export function unwiredTerminals(design: CableDesign, db: Db): ResolvedTerminal[] {
   const wired = new Set<string>();
   for (const joint of connectionJoints(design)) {
     wired.add(terminalKey(joint.a));
     wired.add(terminalKey(joint.b));
+  }
+  for (const pair of throughPairs(design, db)) {
+    wired.add(terminalKey(pair.from));
+    wired.add(terminalKey(pair.to));
   }
   for (const key of screenTerminations(design, db).keys()) wired.add(key);
   const out: ResolvedTerminal[] = [];
