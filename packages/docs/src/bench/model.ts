@@ -22,6 +22,7 @@
 import {
   assemblySides,
   breakoutFates,
+  connectorConstruction,
   inScope,
   findComponent,
   findConnector,
@@ -33,6 +34,7 @@ import {
   resolveElementPath,
   stockScreens,
   terminalKey,
+  type AssemblySide,
   type CableDesign,
   type Db,
   type Element,
@@ -119,11 +121,78 @@ export function stockElements(wire: WireDefinition): StockElement[] {
   return out;
 }
 
+/** The stock has a jacket to strip: an insulation over everything (not a filler, binder or tape). Loose wires and a bare pair have none. */
+export function stockJacketed(wire: WireDefinition): boolean {
+  return wire.structure.children.some((c) => c.kind === 'insulation' && c.role === undefined);
+}
+
 function colourRank(colour: string | undefined): number {
   const index = colour === undefined ? -1 : COLOUR_ORDER.indexOf(colour.toLowerCase());
   return index < 0 ? COLOUR_ORDER.length : index;
 }
 
+
+/* ------------------------------------------------------------------ *
+ * What the bench solders
+ * ------------------------------------------------------------------ */
+
+/** Connector constructions that take a wire with no solder: the contact is crimped, pierced or screwed down. */
+const SOLDERLESS = new Set(['crimp', 'idc', 'screw-terminal']);
+
+/**
+ * Whether the bench solders this landing. A board pad and a part's leg are soldered; so is a
+ * connector pin, unless the connector's construction (its own, else its body's) says the contact
+ * takes the wire without solder. A connector that does not say is taken as soldered.
+ */
+export function landingSoldered(landing: Pick<Landing, 'target'>, db: Db): boolean {
+  if (landing.target.kind !== 'connector') return true;
+  const def = findConnector(db, landing.target.def);
+  const construction = def === undefined ? undefined : connectorConstruction(def, db.bodies);
+  return construction === undefined || !SOLDERLESS.has(construction);
+}
+
+/** Whether anything at this end is soldered: a landing, a pin-to-pin bridge or a hand-fitted part. */
+export function endSoldered(end: BenchEnd, db: Db): boolean {
+  return end.terminations.some((t) => t.landings.some((l) => landingSoldered(l, db))) || end.bridges.some((b) => b.bond === undefined);
+}
+
+/**
+ * An end that has landings and solders none of them (every one a crimp, IDC or screw contact):
+ * the solder steps do not apply there. An end with no landing of its own is not one, so a sheet
+ * with nothing to go on keeps the generic steps.
+ */
+export function endSolderless(end: BenchEnd, db: Db): boolean {
+  return end.terminations.some((t) => t.landings.length > 0) && !endSoldered(end, db);
+}
+
+/**
+ * Whether the build solders anything: a landing, a bridge or a hand-fitted part at either end, or
+ * a sub-assembly's port landed on a soldered part. A build with no landing at all counts as
+ * soldered, since nothing says it is not.
+ */
+export function buildSoldered(bench: Bench, design: CableDesign, db: Db): boolean {
+  if (bench.ends.some((end) => endSoldered(end, db))) return true;
+  if (!bench.ends.some((end) => end.terminations.some((t) => t.landings.length > 0))) return true;
+  const subs = new Set((design.instances.subassemblies ?? []).map((s) => s.id));
+  for (const joint of design.joints) {
+    for (const [near, far] of [
+      [joint.a, joint.b],
+      [joint.b, joint.a],
+    ] as const) {
+      if (!subs.has(near.instance)) continue;
+      const kind = instanceKind(design, far.instance);
+      if (kind === 'pcba' || kind === 'component') return true;
+      if (kind === 'connector' && landingSoldered({ target: { instance: far.instance, kind, def: defOf(design, far.instance), terminal: far.terminal } }, db)) return true;
+    }
+  }
+  return false;
+}
+
+/** Whether any conductor of this run is soldered where it lands; a run that lands on no part goes by the build. */
+export function segmentSoldered(bench: Bench, design: CableDesign, db: Db, segment: string): boolean {
+  const landings = bench.ends.flatMap((end) => end.terminations.flatMap((t) => t.landings.filter((l) => l.segment === segment)));
+  return landings.length === 0 ? buildSoldered(bench, design, db) : landings.some((l) => landingSoldered(l, db));
+}
 
 /* ------------------------------------------------------------------ *
  * deriveBench
@@ -383,8 +452,19 @@ export function deriveBench(design: CableDesign, db: Db): Bench {
 /**
  * Which end of the **trunk** each instance belongs to: whatever is jointed to
  * the trunk's end a (or b), and everything reached from there through other
- * joints and through non-trunk segments (a whip's far plugs belong to the end
- * its near end lands at). An instance reached from both sides is left out.
+ * joints and through non-trunk segments. An instance reached from both sides
+ * is left out.
+ *
+ * A part at the far end of a run that lands on parts at both ends (a third
+ * housing on a run out of the first housing's own cavities) is placed by its
+ * own position, the end of the run it is on (`assemblySides`: `a` the source
+ * side, `b` the destination side), not by where that run starts. A part its
+ * runs do not place on one side keeps the side its run starts at.
+ *
+ * A part on a lead that is jointed onto the cable itself (a lead spliced onto
+ * another run's conductors, a leg out of a breakout) stays at the end where
+ * that lead meets the cable: the splice is made there and the lead is built
+ * there, whichever of its own ends carries the part.
  */
 export function trunkSides(design: CableDesign, db: Db): Map<string, EndSide> {
   const trunk = trunkSegment(design, db)?.id;
@@ -393,6 +473,7 @@ export function trunkSides(design: CableDesign, db: Db): Map<string, EndSide> {
     for (const [id, side] of assemblySides(design)) if (side === 'a' || side === 'b') out.set(id, side);
     return out;
   }
+  const segments = new Set(design.instances.segments.map((s) => s.id));
   const adjacency = new Map<string, Set<string>>();
   const link = (x: string, y: string): void => {
     adjacency.set(x, (adjacency.get(x) ?? new Set()).add(y));
@@ -407,11 +488,13 @@ export function trunkSides(design: CableDesign, db: Db): Map<string, EndSide> {
     else link(x.instance, y.instance);
   }
   for (const m of design.instances.mechanical ?? []) if (m.attachedTo !== undefined) link(m.id, m.attachedTo);
-  const reach = (from: readonly string[]): Set<string> => {
+  // `alongRuns` false stops at a non-trunk segment: what is at the trunk's own end, not down a lead
+  const reach = (from: readonly string[], alongRuns: boolean): Set<string> => {
     const seen = new Set<string>(from);
     const queue = [...from];
     while (queue.length > 0) {
       const next = queue.shift() as string;
+      if (!alongRuns && segments.has(next)) continue;
       for (const n of adjacency.get(next) ?? []) {
         if (n === trunk || seen.has(n)) continue;
         seen.add(n);
@@ -420,11 +503,75 @@ export function trunkSides(design: CableDesign, db: Db): Map<string, EndSide> {
     }
     return seen;
   };
-  const a = reach(seeds.a);
-  const b = reach(seeds.b);
-  for (const id of a) if (!b.has(id)) out.set(id, 'a');
-  for (const id of b) if (!a.has(id)) out.set(id, 'b');
+  const a = reach(seeds.a, true);
+  const b = reach(seeds.b, true);
+  const atEnd = new Set([...reach(seeds.a, false), ...reach(seeds.b, false)]);
+  const own = assemblySides(design);
+  const onLead = leadParts(design, segments);
+  const place = (id: string, side: EndSide): void => {
+    const mine = atEnd.has(id) || segments.has(id) ? undefined : ownSide(id, own, adjacency, segments, onLead);
+    out.set(id, mine ?? side);
+  };
+  for (const id of a) if (!b.has(id)) place(id, 'a');
+  for (const id of b) if (!a.has(id)) place(id, 'b');
   return out;
+}
+
+/**
+ * The side a part down a lead sits on by its own wire ends, or that of the wired part it hangs off
+ * (a shell on a far plug, a connector on a far board); `undefined` when they do not agree on one.
+ */
+function ownSide(
+  id: string,
+  own: ReadonlyMap<string, AssemblySide>,
+  adjacency: ReadonlyMap<string, ReadonlySet<string>>,
+  segments: ReadonlySet<string>,
+  onLead: ReadonlySet<string>,
+): EndSide | undefined {
+  const seen = new Set<string>([id]);
+  const queue = [id];
+  while (queue.length > 0) {
+    const next = queue.shift() as string;
+    const side = own.get(next);
+    // on a lead jointed onto the cable: it stays where that lead meets the cable
+    if (onLead.has(next)) return undefined;
+    if (side === 'a' || side === 'b') return side;
+    if (side === 'both') return undefined;
+    for (const n of adjacency.get(next) ?? []) {
+      if (segments.has(n) || seen.has(n)) continue;
+      seen.add(n);
+      queue.push(n);
+    }
+  }
+  return undefined;
+}
+
+/**
+ * The parts a lead carries: a run with an end jointed onto other runs' conductors only (a splice,
+ * a breakout's mold) is a lead off the cable, and what its conductors land on is built with it.
+ */
+function leadParts(design: CableDesign, segments: ReadonlySet<string>): Set<string> {
+  // per segment end, whether a joint there lands on another run, and whether one lands on a part
+  const onRun = new Set<string>();
+  const onPart = new Set<string>();
+  const landings: { segment: string; part: string }[] = [];
+  for (const joint of design.joints) {
+    for (const [near, far] of [
+      [joint.a, joint.b],
+      [joint.b, joint.a],
+    ] as const) {
+      if (!segments.has(near.instance) || near.end === undefined || far.instance === near.instance) continue;
+      const key = `${near.instance}@${near.end}`;
+      if (segments.has(far.instance)) onRun.add(key);
+      else {
+        onPart.add(key);
+        landings.push({ segment: near.instance, part: far.instance });
+      }
+    }
+  }
+  const leads = new Set<string>();
+  for (const key of onRun) if (!onPart.has(key)) leads.add(key.slice(0, key.lastIndexOf('@')));
+  return new Set(landings.filter((l) => leads.has(l.segment)).map((l) => l.part));
 }
 
 /** Connectors whose pins are jointed to this board's connector-side terminals. */

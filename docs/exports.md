@@ -84,7 +84,9 @@ exported as CSV, and printable as a sheet: `labels.svg` is one page in millimetr
 3 × 7 grid of 63.5 × 38.1 mm labels (A4) or 3 × 10 of 66.7 × 25.4 mm (US letter); print it
 at 100%. `page=` and `copies=` (API and CLI) pick a page and repeat each label.
 Each label names the ends (`Source end: J1`, `Destination end: J2`, this end first) and
-carries the design's part number and revision. `preset=` picks the label stock (the A4 and
+carries the design's part number and revision. A lead with an end spliced onto another run
+is labelled for what each end is: `Splice end, onto W1` and `Far end: J4` at the splice,
+`J4 end` and `Far end: splice onto W1` at the plug. `preset=` picks the label stock (the A4 and
 Letter grids, or one label per page for Brady and Dymo sizes; the set is in Settings ›
 Documents, which also sets the default), and `qr=1` adds a QR code of the part number and
 revision, or of the address pattern set there (`{pn}` `{rev}` `{design}` `{label}`).

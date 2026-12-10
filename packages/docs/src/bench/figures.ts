@@ -449,8 +449,9 @@ function cutGlyph(x: number, y: number): string {
  * One segment end: the jacket on the cable side, each core leaving it in its
  * colour to its landing number, each braid twist as one grey bundle, cut-back
  * elements stubbed with a cut mark. `cableSide` matches the board figure.
+ * `cable` is the word over the cable: `jacket`, or `wires` for a stock with none.
  */
-export function stripFigure(end: SegmentEnd, cableSide: 'left' | 'right'): string {
+export function stripFigure(end: SegmentEnd, cableSide: 'left' | 'right', cable = 'jacket'): string {
   const rows = stripRowsOrdered(end);
   const top = 7;
   const height = top + rows.length * STRIP_ROW + 3;
@@ -459,7 +460,7 @@ export function stripFigure(end: SegmentEnd, cableSide: 'left' | 'right'): strin
   const dir = cableSide === 'right' ? -1 : 1;
   const body: string[] = [];
   body.push(`<rect x="${r2(jacketX)}" y="${r2(top - 2)}" width="14" height="${r2(rows.length * STRIP_ROW + 2)}" rx="2" fill="#1e2126"/>`);
-  body.push(txt(jacketX + 7, top - 3.2, 'jacket', 2.1, { anchor: 'middle', fill: MUTED }));
+  body.push(txt(jacketX + 7, top - 3.2, cable, 2.1, { anchor: 'middle', fill: MUTED }));
   rows.forEach(({ row, group }, i) => {
     const y = top + i * STRIP_ROW + STRIP_ROW / 2 - 1;
     const el = row.element;

@@ -3,8 +3,9 @@
  *
  * The base ships a small, deliberately generic set — common soldering and
  * cable-prep practice, the kind any workmanship standard (e.g. IPC/WHMA-A-620)
- * describes — chosen by facts of the design: the stock's construction, which
- * end, the shell. A deployment with its own written work instructions
+ * describes — chosen by facts of the design: the stock's construction (a
+ * jacket to strip or none), whether anything is soldered, which end, the
+ * shell. A deployment with its own written work instructions
  * replaces these through a module (`docs/modules.md`, extension point
  * "documents"); every step cites where it comes from.
  */
@@ -14,6 +15,7 @@ import {
   benchRuleProblems,
   benchRulesProvider,
   findMechanical,
+  findWire,
   type BenchEnd,
   type BenchStepsProvider,
   type CableDesign,
@@ -22,6 +24,8 @@ import {
   type Step,
   type WireDefinition,
 } from '@wirehub/model';
+
+import { endSolderless, stockJacketed } from './model.ts';
 
 export type { BenchStepsProvider, ShellSet, Step };
 
@@ -83,11 +87,30 @@ function hasOverallShield(wire: WireDefinition): boolean {
   return wire.structure.children.some((c) => c.kind === 'shield');
 }
 
-/** Preparing one piece of stock at both ends, before anything is soldered. */
-export function prepSteps(wire: WireDefinition, bonded: boolean, db?: Db): Step[] {
+/** What the generic prep steps are chosen by, beyond the stock itself. */
+export interface PrepFacts {
+  /**
+   * Whether any conductor of this run is soldered where it lands. `false` on a run whose every
+   * landing is a crimp, IDC or screw contact: nothing is tinned. Absent = soldered.
+   */
+  soldered?: boolean;
+}
+
+/** Preparing one piece of stock at both ends, before anything is terminated. */
+export function prepSteps(wire: WireDefinition, bonded: boolean, db?: Db, facts: PrepFacts = {}): Step[] {
   const own = supplied(db, (p) => p.prep?.(wire, bonded));
   if (own !== undefined) return own;
-  const steps: Step[] = [{ text: 'Cut to length; strip the outer jacket at both ends to the strip lengths shown.', src: GENERIC }];
+  const soldered = facts.soldered !== false;
+  // loose wires and a bare pair have no jacket: the first cut is each conductor's own strip
+  const jacketed = stockJacketed(wire);
+  const steps: Step[] = [
+    {
+      text: jacketed
+        ? 'Cut to length; strip the outer jacket at both ends to the strip lengths shown.'
+        : `Cut to length; strip each conductor at both ends to the strip lengths shown${soldered ? '' : '; do not nick strands'}.`,
+      src: GENERIC,
+    },
+  ];
   if (hasOverallShield(wire)) {
     steps.push({
       text: bonded
@@ -98,7 +121,8 @@ export function prepSteps(wire: WireDefinition, bonded: boolean, db?: Db): Step[
   }
   if (hasDrain(wire)) steps.push({ text: 'Drain: land it where the end pages say; where an end leaves it unconnected, cut it flush and insulate it.', src: GENERIC });
   if (hasShieldedCores(wire)) steps.push({ text: 'Strip each shielded core; twist each core shield into its pigtail before stripping the centre conductor.', src: GENERIC });
-  steps.push({ text: 'Strip and pre-tin every conductor that is soldered; do not nick strands.', src: GENERIC });
+  if (soldered) steps.push({ text: `${jacketed ? 'Strip and pre-tin' : 'Pre-tin'} every conductor that is soldered; do not nick strands.`, src: GENERIC });
+  else if (jacketed) steps.push({ text: 'Strip each conductor to the length its contact takes; do not nick strands.', src: GENERIC });
   return steps;
 }
 
@@ -145,8 +169,14 @@ export function assemblySteps(design: CableDesign, db: Db, end: BenchEnd, sets: 
     steps.push({ text: spell('Molded end: overmolded after test — no shell work here.'), src: GENERIC });
     return steps;
   }
-  steps.push({ text: 'Slide on heat-shrink and any boot before soldering; shrink over each landing afterwards.', src: GENERIC });
-  if (sets.length > 0) steps.push({ text: 'Close the shell: clamp the jacket in the strain relief, then fit the hardware listed.', src: GENERIC });
+  // heat-shrink over a landing is solder work: an end of crimp, IDC or screw contacts has none
+  if (!endSolderless(end, db)) steps.push({ text: 'Slide on heat-shrink and any boot before soldering; shrink over each landing afterwards.', src: GENERIC });
+  if (sets.length > 0) {
+    // a strain relief clamps a jacket: loose wires and a bare pair have none to clamp
+    const stocks = end.segmentEnds.map((se) => findWire(db, se.def)).filter((w): w is WireDefinition => w !== undefined);
+    const jacketed = stocks.length === 0 || stocks.some(stockJacketed);
+    steps.push({ text: jacketed ? 'Close the shell: clamp the jacket in the strain relief, then fit the hardware listed.' : 'Close the shell and fit the hardware listed.', src: GENERIC });
+  }
   return steps;
 }
 
