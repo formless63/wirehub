@@ -411,7 +411,8 @@ type Breakout = {
   id: string;
   mould?: string;                   // a `mechanical` instance id (stored name; `mold` is read too)
   trunk: { segment: string; end: 'a' | 'b' };
-  legs: { segment: string; end: 'a' | 'b' }[];
+  legs: { segment: string; end: 'a' | 'b';
+          continues?: boolean }[];   // the trunk carries on along this leg (one leg at most)
   housed?: string[];                 // instances inside the mold (a jack inset in it)
   conductors: { segment: string; path: string;
                 fate: 'through' | 'terminated' | 'nc';
@@ -424,6 +425,23 @@ Every conductor and screen (in scope) of the trunk end and of each leg end is ac
 exactly once. **Through**: the same physical conductor continues uncut on a leg of the same
 stock — continuous copper, no joint. **Terminated**: it ends in the mold, soldered there.
 **NC**: cut back in the mold, with a reason. A design carrying breakouts is schema v4.
+
+A leg marked `continues: true` is the next piece of the cable's **main line**: the trunk segment,
+then every segment reached through a continuing leg, in order (`mainLineOf`; `mainLineRoot` finds
+the trunk a continuing leg belongs to). The other legs of that breakout are branches off the line.
+The trunk segment stays the trunk of every document, so the wire table still lists every conductor
+of the cable; what changes is where the cable is drawn to end. The drawing sheet's cable, its
+length and its two end views follow the main line, with each breakout drawn on the cable where it
+falls and its branches to one side (`specs/assembly-art.md`). The formboard lays the line out
+straight and turns only the branches (`specs/formboard.md`). The schematic counts the line as one
+cable when it picks its trunk and draws the continuing leg level with the trunk band. The build
+sheet takes its source and destination ends from the line's first and last free end, and builds
+each branch as a group of its own between them (`specs/drawing-language.md` section 8); the wire
+labels read the line as one run. More than
+one continuing leg on a breakout is `breakout-continues-twice` (error). A continuing leg that
+receives none of the trunk's `through` conductors is `breakout-continues-no-through` (warning).
+The field is never inferred: with no leg marked, every leg is a branch and every document is
+drawn as it was. Optional and additive: no schema version.
 
 **Sub-assemblies** (`subassemblies.ts`). A design may place other designs: a harness made of
 cables, a Y made of two leads. A sub-assembly instance names the design (`def`) and, optionally, a

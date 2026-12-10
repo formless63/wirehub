@@ -23,6 +23,8 @@ export type {
   LeadTable,
   Connection,
   LengthVariant,
+  MainLine,
+  MainLineBreakout,
   PinState,
   Remark,
   WireRow,

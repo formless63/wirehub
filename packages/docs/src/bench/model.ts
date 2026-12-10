@@ -28,6 +28,7 @@ import {
   findPcba,
   findWire,
   isFoilPath,
+  mainLineOf,
   massWords,
   pigtailLandedScreens,
   resolveElementPath,
@@ -42,6 +43,7 @@ import {
 
 import type {
   Bench,
+  BenchBranch,
   BenchEnd,
   BoardFace,
   Bridge,
@@ -60,7 +62,7 @@ import { trunkSegment } from '../drawing/model.ts';
 import { compareStrings } from '../text.ts';
 
 // the bench types live in `@wirehub/model` (`bench-types.ts`) so a module can name them; re-exported here
-export type { Bench, BenchEnd, BoardFace, Bridge, EndSide, Landing, LandingElement, LandingTarget, SegmentEnd, StockElement, StripRow, StripTreatment, Termination };
+export type { Bench, BenchBranch, BenchEnd, BoardFace, Bridge, EndSide, Landing, LandingElement, LandingTarget, SegmentEnd, StockElement, StripRow, StripTreatment, Termination };
 
 const COLOUR_ORDER = ['red', 'green', 'blue', 'yellow', 'white', 'black', 'brown', 'purple', 'violet', 'orange', 'grey', 'gray'];
 
@@ -238,7 +240,8 @@ function orderLandings(raw: RawLanding[], segmentOrder: readonly string[]): RawL
 }
 
 export function deriveBench(design: CableDesign, db: Db): Bench {
-  const sides = trunkSides(design, db);
+  const places = benchPlaces(design, db);
+  const sides = places.sides;
   const segmentIds = new Set(design.instances.segments.map((s) => s.id));
 
   // every wire landing, keyed by the target's side of the assembly
@@ -302,16 +305,27 @@ export function deriveBench(design: CableDesign, db: Db): Bench {
   const landedAt = new Map<string, EndSide>();
   for (const l of raw) if (!landedAt.has(l.target.instance)) landedAt.set(l.target.instance, l.segEnd);
   const sideOfInstance = (instance: string): EndSide => sides.get(instance) ?? landedAt.get(instance) ?? 'a';
+  // a place on the sheet: an end of the cable (`a`, `b`) or a branch off the main line
+  const branchKey = (breakout: string): string => `branch:${breakout}`;
+  const branchOf = (instance: string): string | undefined => {
+    const breakout = places.branches.get(instance);
+    return breakout === undefined ? undefined : branchKey(breakout);
+  };
+  const placeOfTarget = (l: RawLanding): string => branchOf(l.target.instance) ?? sideOfTarget(l);
+  const placeOfInstance = (instance: string): string => branchOf(instance) ?? sideOfInstance(instance);
+  const placed = new Map<string, string>(sides);
+  for (const [instance, breakout] of places.branches) placed.set(instance, branchKey(breakout));
+  // where a run's end is prepared: a main-line end by where the line is there, any other run with what it is reached from
+  const placeOfRunEnd = (ref: { instance: string; end: EndSide }): string => {
+    const onLine = places.lineEnds.get(`${ref.instance}@${ref.end}`);
+    if (onLine !== undefined) return typeof onLine === 'string' ? onLine : branchKey(onLine.breakout);
+    return placed.get(ref.instance) ?? ref.end;
+  };
 
-  // the trunk before whips and leads
-  const trunkId = trunkSegment(design, db)?.id;
-  const segmentOrder = [
-    ...(trunkId === undefined ? [] : [trunkId]),
-    ...design.instances.segments.map((s) => s.id).filter((id) => id !== trunkId),
-  ];
-  const ends: BenchEnd[] = [];
-  for (const side of ['a', 'b'] as const) {
-    const here = raw.filter((l) => sideOfTarget(l) === side);
+  // the trunk, along its main line, before whips and leads
+  const segmentOrder = [...places.line, ...design.instances.segments.map((s) => s.id).filter((id) => !places.line.includes(id))];
+  const groupAt = (side: string): Omit<BenchEnd, 'side'> => {
+    const here = raw.filter((l) => placeOfTarget(l) === side);
     // terminations in instance order: boards, then connectors, then parts
     const order = [
       ...design.instances.pcbas.map((i) => i.id),
@@ -357,8 +371,7 @@ export function deriveBench(design: CableDesign, db: Db): Bench {
     for (const joint of design.joints) {
       for (const ref of [joint.a, joint.b]) {
         if (!segmentIds.has(joint.a.instance) || !segmentIds.has(joint.b.instance) || ref.end === undefined) continue;
-        const at = ref.instance === trunkId ? ref.end : (sides.get(ref.instance) ?? ref.end);
-        if (at === side) segEnds.set(`${ref.instance}@${ref.end}`, { segment: ref.instance, end: ref.end });
+        if (placeOfRunEnd({ instance: ref.instance, end: ref.end }) === side) segEnds.set(`${ref.instance}@${ref.end}`, { segment: ref.instance, end: ref.end });
       }
     }
     const segmentEnds: SegmentEnd[] = [];
@@ -373,38 +386,99 @@ export function deriveBench(design: CableDesign, db: Db): Bench {
 
     // contacts pulled out of a connector at this end, before anything is soldered to it
     const removedPins = removedPinsOf(design, db)
-      .filter((r) => (sides.get(r.instance) ?? sideOfInstance(r.instance)) === side)
+      .filter((r) => placeOfInstance(r.instance) === side)
       .map((r) => ({ instance: r.instance, ...(r.prefix === undefined ? {} : { prefix: r.prefix }), pins: r.pins }));
-    ends.push({ side, terminations, segmentEnds, bridges: bridgesAt(design, db, side, sides, sideOfInstance), ...(removedPins.length === 0 ? {} : { removedPins }) });
-  }
-  return { designId: design.id, ends };
+    return { terminations, segmentEnds, bridges: bridgesAt(design, db, side, placed, placeOfInstance), ...(removedPins.length === 0 ? {} : { removedPins }) };
+  };
+  const ends: BenchEnd[] = (['a', 'b'] as const).map((side) => ({ side, ...groupAt(side) }));
+  // the branches off the main line, where it reaches them; a breakout nothing branches at has no group
+  const branches: BenchBranch[] = places.breakouts
+    .map((breakout) => ({ side: 'b' as const, breakout, ...groupAt(branchKey(breakout)) }))
+    .filter((branch) => branch.terminations.length > 0 || branch.segmentEnds.length > 0);
+  return { designId: design.id, ends, ...(branches.length === 0 ? {} : { branches }) };
 }
 
 /**
- * Which end of the **trunk** each instance belongs to: whatever is jointed to
- * the trunk's end a (or b), and everything reached from there through other
- * joints and through non-trunk segments (a whip's far plugs belong to the end
- * its near end lands at). An instance reached from both sides is left out.
+ * Which end of the cable each instance belongs to: whatever is jointed to the
+ * trunk's end a (or b), and everything reached from there through other
+ * joints and through non-trunk segments. An instance reached from both sides
+ * is left out.
+ *
+ * Where a breakout continues the trunk (`BreakoutLeg.continues`), the two ends
+ * are those of the main line (`mainLineOf`): `a` its first free end, `b` its
+ * last. What hangs off a breakout the line runs through is at neither end; it
+ * is a branch (`branchSides`).
  */
 export function trunkSides(design: CableDesign, db: Db): Map<string, EndSide> {
+  return benchPlaces(design, db).sides;
+}
+
+/**
+ * The parts and runs that branch off the main line, each with the breakout it
+ * leaves the line at. Empty unless a breakout continues the trunk.
+ */
+export function branchSides(design: CableDesign, db: Db): Map<string, string> {
+  return benchPlaces(design, db).branches;
+}
+
+/** What a branch is called on the sheet: `Branch`, or `Branch bk2` when the main line has several. */
+export function branchName(breakout: string, all: Iterable<string>): string {
+  return new Set(all).size > 1 ? `Branch ${breakout}` : 'Branch';
+}
+
+interface BenchPlaces {
+  sides: Map<string, EndSide>;
+  branches: Map<string, string>;
+  /** the main line's segments in reading order (the trunk alone when nothing continues it) */
+  line: string[];
+  /** the breakouts the main line runs through, in reading order */
+  breakouts: string[];
+  /** `w1@b` to where that main-line end is: an end of the cable, or the breakout it runs through */
+  lineEnds: Map<string, EndSide | { breakout: string }>;
+}
+
+function benchPlaces(design: CableDesign, db: Db): BenchPlaces {
   const trunk = trunkSegment(design, db)?.id;
   const out = new Map<string, EndSide>();
+  const branches = new Map<string, string>();
+  const lineEnds = new Map<string, EndSide | { breakout: string }>();
   if (trunk === undefined) {
     for (const [id, side] of assemblySides(design)) if (side === 'a' || side === 'b') out.set(id, side);
-    return out;
+    return { sides: out, branches, line: [], breakouts: [], lineEnds };
   }
+  // the line's first free end is the cable's end a and its last the end b; every end between is in a breakout
+  const steps = mainLineOf(design, trunk);
+  const line = steps.map((step) => step.segment);
+  const onLine = new Set(line);
+  const breakouts: string[] = [];
+  steps.forEach((step, i) => {
+    const before = steps[i - 1]?.through;
+    lineEnds.set(`${step.segment}@${step.from}`, before === undefined ? 'a' : { breakout: before });
+    lineEnds.set(`${step.segment}@${step.from === 'a' ? 'b' : 'a'}`, step.through === undefined || i === steps.length - 1 ? 'b' : { breakout: step.through });
+    if (step.through !== undefined && i < steps.length - 1) breakouts.push(step.through);
+  });
   const adjacency = new Map<string, Set<string>>();
   const link = (x: string, y: string): void => {
     adjacency.set(x, (adjacency.get(x) ?? new Set()).add(y));
     adjacency.set(y, (adjacency.get(y) ?? new Set()).add(x));
   };
   const seeds: Record<EndSide, string[]> = { a: [], b: [] };
+  const branchSeeds = new Map<string, string[]>(breakouts.map((id) => [id, []]));
+  const seed = (ref: TerminalRef, other: string): void => {
+    const at = lineEnds.get(`${ref.instance}@${ref.end}`);
+    if (at === 'a' || at === 'b') seeds[at].push(other);
+    else if (at !== undefined) branchSeeds.get(at.breakout)?.push(other);
+  };
   for (const joint of design.joints) {
     const [x, y] = [joint.a, joint.b];
-    if (x.instance === trunk && y.instance === trunk) continue;
-    if (x.instance === trunk && x.end !== undefined) seeds[x.end].push(y.instance);
-    else if (y.instance === trunk && y.end !== undefined) seeds[y.end].push(x.instance);
+    if (onLine.has(x.instance) && onLine.has(y.instance)) continue;
+    if (onLine.has(x.instance) && x.end !== undefined) seed(x, y.instance);
+    else if (onLine.has(y.instance) && y.end !== undefined) seed(y, x.instance);
     else link(x.instance, y.instance);
+  }
+  // a leg that carries conductors out of the line uncut is jointed to nothing there, and branches all the same
+  for (const breakout of design.instances.breakouts ?? []) {
+    for (const leg of breakout.legs) if (!onLine.has(leg.segment)) branchSeeds.get(breakout.id)?.push(leg.segment);
   }
   for (const m of design.instances.mechanical ?? []) if (m.attachedTo !== undefined) link(m.id, m.attachedTo);
   const reach = (from: readonly string[]): Set<string> => {
@@ -413,7 +487,7 @@ export function trunkSides(design: CableDesign, db: Db): Map<string, EndSide> {
     while (queue.length > 0) {
       const next = queue.shift() as string;
       for (const n of adjacency.get(next) ?? []) {
-        if (n === trunk || seen.has(n)) continue;
+        if (onLine.has(n) || seen.has(n)) continue;
         seen.add(n);
         queue.push(n);
       }
@@ -424,7 +498,11 @@ export function trunkSides(design: CableDesign, db: Db): Map<string, EndSide> {
   const b = reach(seeds.b);
   for (const id of a) if (!b.has(id)) out.set(id, 'a');
   for (const id of b) if (!a.has(id)) out.set(id, 'b');
-  return out;
+  // what only a branch reaches belongs to it; a part an end of the cable reaches too stays with that end
+  for (const breakout of breakouts) {
+    for (const id of reach(branchSeeds.get(breakout) ?? [])) if (!a.has(id) && !b.has(id) && !branches.has(id)) branches.set(id, breakout);
+  }
+  return { sides: out, branches, line, breakouts, lineEnds };
 }
 
 /** Connectors whose pins are jointed to this board's connector-side terminals. */
@@ -575,7 +653,7 @@ function terminalText(design: CableDesign, db: Db, ref: TerminalRef): string {
  * pin (the DB-23 ground bridge), a hand-fitted part's legs. A connector's pin
  * soldering onto its own board's footprint is the board's mating, not a bridge.
  */
-function bridgesAt(design: CableDesign, db: Db, side: EndSide, sides: ReadonlyMap<string, EndSide>, sideOf: (instance: string) => EndSide): Bridge[] {
+function bridgesAt(design: CableDesign, db: Db, side: string, sides: ReadonlyMap<string, string>, sideOf: (instance: string) => string): Bridge[] {
   const out: Bridge[] = [];
   const components = new Map<string, TerminalRef[]>();
   for (const joint of design.joints) {

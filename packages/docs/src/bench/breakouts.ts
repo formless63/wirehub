@@ -11,9 +11,12 @@ import { breakoutViews, isTrimmedFoil, type CableDesign, type Db } from '@wirehu
 import { escapeHtml, facts } from '../text.ts';
 import { lengthFromMm } from '../units.ts';
 
-/** The molds of the design (or those on one trunk end): every conductor's fate. */
-export function breakoutSection(design: CableDesign, db: Db, side?: 'a' | 'b'): string {
-  const views = breakoutViews(design, db).filter((view) => side === undefined || view.trunk.end === side);
+/**
+ * The molds of the design (or those on one trunk end): every conductor's fate. `only` narrows the
+ * list to the breakouts a page is about: a branch's page lists its own, an end's page the rest.
+ */
+export function breakoutSection(design: CableDesign, db: Db, side?: 'a' | 'b', only?: (breakout: string) => boolean): string {
+  const views = breakoutViews(design, db).filter((view) => (side === undefined || view.trunk.end === side) && (only === undefined || only(view.id)));
   if (views.length === 0) return '';
   const refText = (r: { instance: string; terminal: string; end?: 'a' | 'b' }): string =>
     `${r.instance} ${r.terminal}${r.end === undefined ? '' : ` @${r.end}`}`;

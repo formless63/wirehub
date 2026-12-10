@@ -5,11 +5,14 @@
  * Generated, never authored: the designation of a run is `W<n>`, n counting the
  * design's wire segments in order (the trunk first, as the bench does); an end
  * is `W<n>-A` or `W<n>-B` (`a` = source side, `b` = destination side), and its
- * label also names what the end connects to. Same design, same labels.
+ * label also names what the end connects to. A main line through a breakout
+ * (`BreakoutLeg.continues`) is one run: one designation, a label at its first
+ * free end and one at its last, none where it passes through. Same design,
+ * same labels.
  * Runs the contract manufacturer supplies terminated are not labelled here.
  */
 
-import { findWire, resolveElementPath, type CableDesign, type Db } from '@wirehub/model';
+import { findWire, mainLineOf, resolveElementPath, type CableDesign, type Db } from '@wirehub/model';
 
 import { trunkSegment } from '../drawing/model.ts';
 import { suppliedEnds } from '../supplied.ts';
@@ -72,24 +75,54 @@ export function deriveLabels(design: CableDesign, db: Db): WireLabel[] {
     ...design.instances.segments.filter((s) => s.id === trunk),
     ...design.instances.segments.filter((s) => s.id !== trunk),
   ];
-  const labels: WireLabel[] = [];
+  // the trunk's main line: read as one run when a breakout continues it
+  const line = trunk === undefined ? [] : mainLineOf(design, trunk);
+  const first = line[0];
+  const last = line[line.length - 1];
+  const through = line.length > 1 && first !== undefined && last !== undefined;
+  const onLine = new Set(through ? line.map((step) => step.segment) : []);
+  // where each end of the run is: the segment's own two ends, or the main line's first and last free end
+  const spots = (segment: string): Record<'a' | 'b', { segment: string; end: 'a' | 'b' }> =>
+    through && segment === trunk
+      ? { a: { segment: first.segment, end: first.from }, b: { segment: last.segment, end: last.from === 'a' ? 'b' : 'a' } }
+      : { a: { segment, end: 'a' }, b: { segment, end: 'b' } };
+  const lineLengths = line.map((step) => design.instances.segments.find((s) => s.id === step.segment)?.lengthMm);
+  const lineLengthMm = lineLengths.every((mm) => mm !== undefined) ? lineLengths.reduce<number>((sum, mm) => sum + (mm ?? 0), 0) : undefined;
+  // every run's designation first; a piece of the main line past a breakout carries the line's
+  const designations = new Map<string, string>();
   let n = 0;
   for (const segment of order) {
     if (covered.has(segment.id)) continue;
-    n += 1;
-    const designation = segment.label?.trim() || `W${n}`;
+    const ofLine = onLine.has(segment.id) && segment.id !== trunk && trunk !== undefined ? designations.get(trunk) : undefined;
+    if (ofLine === undefined) n += 1;
+    designations.set(segment.id, ofLine ?? (segment.label?.trim() || `W${n}`));
+  }
+  // with a main line the pieces are not the runs, so a run is named as its labels name it, not by its id
+  const named = (instances: readonly string[]): string[] =>
+    through ? [...new Set(instances.map((i) => designations.get(i) ?? designationOf(design, i)))] : instances.map((i) => designationOf(design, i));
+  const labels: WireLabel[] = [];
+  for (const segment of order) {
+    const designation = designations.get(segment.id);
+    if (designation === undefined) continue;
+    // such a piece has no end labels of its own
+    const continuation = onLine.has(segment.id) && segment.id !== trunk && designation === designations.get(trunk ?? '');
     const wire = findWire(db, segment.def);
-    const offset =
-      segment.lengthMm === undefined ? DEFAULT_OFFSET_MM : Math.max(MIN_OFFSET_MM, Math.min(DEFAULT_OFFSET_MM, Math.floor(segment.lengthMm / 4)));
-    for (const end of ['a', 'b'] as const) {
-      const here = connectedTo(design, segment.id, end).map((i) => designationOf(design, i));
-      const there = connectedTo(design, segment.id, end === 'a' ? 'b' : 'a').map((i) => designationOf(design, i));
+    const at = spots(segment.id);
+    const runLengthMm = through && segment.id === trunk ? lineLengthMm : segment.lengthMm;
+    for (const end of continuation ? [] : (['a', 'b'] as const)) {
+      const spot = at[end];
+      const far = at[end === 'a' ? 'b' : 'a'];
+      const piece = design.instances.segments.find((s) => s.id === spot.segment) ?? segment;
+      const offset =
+        piece.lengthMm === undefined ? DEFAULT_OFFSET_MM : Math.max(MIN_OFFSET_MM, Math.min(DEFAULT_OFFSET_MM, Math.floor(piece.lengthMm / 4)));
+      const here = named(connectedTo(design, spot.segment, spot.end));
+      const there = named(connectedTo(design, far.segment, far.end));
       // an end's own text replaces the generated lines (at most 3 of 40 characters)
-      const own = (segment.endLabels?.[end] ?? []).map((l) => l.trim()).filter((l) => l !== '').slice(0, 3).map((l) => l.slice(0, 40));
+      const own = (piece.endLabels?.[spot.end] ?? []).map((l) => l.trim()).filter((l) => l !== '').slice(0, 3).map((l) => l.slice(0, 40));
       labels.push({
-        id: `${segment.id}/${end}`,
-        segment: segment.id,
-        end,
+        id: `${spot.segment}/${spot.end}`,
+        segment: spot.segment,
+        end: spot.end,
         designation,
         lines:
           own.length > 0
@@ -102,7 +135,7 @@ export function deriveLabels(design: CableDesign, db: Db): WireLabel[] {
         offsetMm: offset,
         position: `${offset} mm from the ${end === 'a' ? 'source' : 'destination'} end of the jacket`,
         ...(wire?.partNumber === undefined ? {} : { stock: wire.partNumber }),
-        ...(segment.lengthMm === undefined ? {} : { lengthMm: segment.lengthMm }),
+        ...(runLengthMm === undefined ? {} : { lengthMm: runLengthMm }),
       });
     }
     // per-core labels: only the cores someone named, at both ends, after the run's own labels

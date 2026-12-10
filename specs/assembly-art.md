@@ -104,6 +104,16 @@ breakouts, BOM, lengths) plus the design's mechanical instances, so the two can 
   to a column of plug profiles, in the design's leg order (the breakout's `legs`, top to bottom;
   since `bands-6`, 2026-12-09: before, the most-landed plug came first). A leg that carries coax lines is drawn
   as those lines in their insulation colours, side by side in core order; a jacketed leg as a band.
+- **Main line through a breakout.** Where a breakout says its trunk continues on a leg
+  (`continues`, SPEC "Breakouts"), the sheet's ends are the ends of the main line (the trunk and
+  every segment it continues on, `Drawing.mainLine`): the plug on the last segment is end B's
+  part, on the cable's axis, and not a leg in a column. The breakout's mold is drawn on the cable
+  where it falls along the line's length (575 mm of 875 mm: about two thirds of the way along,
+  kept clear of the ends and of the next breakout), trunk side towards the end the trunk comes
+  from, with the cable running on beyond it and a break mark in each stretch. Its other legs are
+  branch leads: each hangs under the cable from the mold's leg side, pointing away from the trunk,
+  and ends in its plug, as a lead from an end does, with its own length. A branch that runs into
+  a splitter fans there. With no continuing leg the breakout is an end, as above.
 - **Whips and separate leads.** A lead from an end leaves at the end's whip exit (else beside the
   cable), runs under the trunk and ends in its plug, pointing inwards; a lead into a splitter mold
   (an audio Y) draws the mold and fans its legs to their plugs the same way.
@@ -130,7 +140,12 @@ breakouts, BOM, lengths) plus the design's mechanical instances, so the two can 
   the drawing, pushed apart so none overlap. A mold's balloon also prints its part number.
 - **Dimensions.** The overall length above the whole assembly, tip to tip, one line per length
   variant (as sheet 1 prints them); each whip's and leg's length along it. Part sizes are not
-  dimensioned: they come from the part's own drawing.
+  dimensioned: they come from the part's own drawing. On a main line through a breakout the
+  overall length is the line's (the sum of its segments, unless the drawing gives its own
+  lengths), each stretch between an end and a breakout has its own length on a line under the
+  overall one, and each
+  branch has its own along its lead. With length variants the trunk's stretch is the one that
+  varies, so only the other stretches are dimensioned.
 
 ## Placement and the switch
 
@@ -258,6 +273,8 @@ renders with the illustration off and a BOM line per mold (`rules: 'before-assem
 `assembly` but no `layout` renders the one-band sheet with the BOM lines of then
 (`rules: 'before-bands'`); one with `layout: 'bands'` renders the first three bands
 (`rules: 'bands-1'`). Their document package hashes are unchanged.
+The main line through a breakout needed no rule of its own: it is drawn only for a design that
+marks a continuing leg, and no revision released before the field existed has one.
 
 ## Out of scope
 

@@ -27,6 +27,12 @@ everything drawn.
   leg that is the trunk of another breakout fans again from its far end, so a design with
   nested breakouts lays out as a tree. The angle each run makes with the run it branches
   from is on the sheet.
+- **Main line.** Where a breakout says its trunk continues on a leg (`continues`, SPEC
+  "Breakouts"), the main line (`mainLineOf`: the trunk and every segment it continues on) is
+  one straight line. The board starts at the line's first free end; the continuing leg leaves
+  each breakout at the angle the trunk arrived at, and the other legs leave on one side of it at
+  plus 30, plus 60 and so on, in the design's leg order. Its angle on the sheet is 0. A design
+  with no continuing leg fans as above.
 - **True length.** Each run's two ends are exactly `lengthMm` apart. The breakout point is the
   end of every member's run: the model does not say how much of a run lies inside the mold, so
   the length is measured end to end as the cut list does.
@@ -118,3 +124,6 @@ every starter design; `formboard-labels.test.ts`: the collision geometry and, on
 splitter at 1:1 and 1:2, that no caption sits on a glyph, peg, tick or another caption; goldens under `packages/docs/test/__golden__/` for the Y splitter
 (`dc-y-splitter`): the overview, the tile that holds the breakout at 1:1, and the whole board
 on one sheet at 1:10. A change to the drawing is a visible diff in those files.
+`main-line.test.ts`: a trunk that continues through a breakout runs straight for its whole
+length with the branch at the step, further branches leave on the same side, and the same design
+without the mark fans as it did.

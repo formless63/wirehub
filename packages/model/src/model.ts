@@ -1136,6 +1136,17 @@ export interface BreakoutConductor {
   reason?: string;
 }
 
+/** A segment end leaving a breakout. */
+export interface BreakoutLeg {
+  segment: string;
+  end: 'a' | 'b';
+  /**
+   * The trunk carries on along this leg: the leg is the next piece of the cable's main line, and
+   * the other legs branch off it. At most one leg of a breakout. Absent: every leg is a branch.
+   */
+  continues?: boolean;
+}
+
 /**
  * A breakout: a point along the cable — a mold or overmold — where one
  * segment end (the trunk) meets the ends of one or more legs. Each conductor of
@@ -1150,8 +1161,8 @@ export interface BreakoutInstance {
   mould?: string;
   /** the segment end entering the breakout */
   trunk: { segment: string; end: 'a' | 'b' };
-  /** segment ends leaving it */
-  legs: { segment: string; end: 'a' | 'b' }[];
+  /** segment ends leaving it; one of them may carry the trunk on (`continues`) */
+  legs: BreakoutLeg[];
   /** instances housed inside the mold (a jack inset in it) */
   housed?: string[];
   conductors: BreakoutConductor[];

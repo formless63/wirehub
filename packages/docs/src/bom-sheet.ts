@@ -32,7 +32,7 @@ import { deriveBom, type BomCategory, type BomLine } from './bom.ts';
 import { deriveMass, hasMassData, wireMassAt, type DesignMass, type LineMass } from './mass.ts';
 import { footHtml, headerFrameCss, headerHtml, sheetHeader, type DocumentFacts, type SheetHeader } from './bench/header.ts';
 import type { PaperId, TitleBlockLayoutId } from './frame/index.ts';
-import { trunkSides } from './bench/model.ts';
+import { branchName, branchSides, trunkSides } from './bench/model.ts';
 import { trunkSegment, type DrawingMeta } from './drawing/model.ts';
 import { brandSheetCss } from './drawing/brand-font.ts';
 import { SHEET_STYLESHEET } from './styles.ts';
@@ -245,6 +245,14 @@ export function deriveBomSheet(design: CableDesign, db: Db, options: BomSheetOpt
 
   // where a part goes, in bench words: the end it sits at (a shell's screws at their shell's end)
   const sides = trunkSides(design, db);
+  // with a main line, a part on a branch off it is pulled for that branch, not for an end
+  const branches = branchSides(design, db);
+  const whereIs = (instance: string): string | undefined => {
+    const side = sides.get(instance);
+    if (side !== undefined) return side === 'a' ? 'Source end' : 'Destination end';
+    const breakout = branches.get(instance);
+    return breakout === undefined ? undefined : branchName(breakout, branches.values());
+  };
   const mech = design.instances.mechanical ?? [];
   const trunkRun = trunkSegment(design, db)?.id;
   const runIds = new Set(design.instances.segments.map((s) => s.id));
@@ -267,12 +275,17 @@ export function deriveBomSheet(design: CableDesign, db: Db, options: BomSheetOpt
     // a board jointed to a run other than the trunk sits between runs, not at an end of the cable
     if (line.category === 'pcba' && line.provenance.some((p) => onSideRun(placeOf(p)))) return line.location;
     // a line folded from several places (two occurrences of one board) names an end only when they all sit there
-    const placed = new Set(line.provenance.map((p) => sides.get(placeOf(p))));
-    const side = placed.size === 1 ? sides.get(id) : undefined;
+    const placed = new Set(line.provenance.map((p) => whereIs(placeOf(p))));
     // a grouped line of one part at both ends says so (its places are listed by instance)
-    if (placed.size > 1 && line.grouped === true && [...placed].every((p) => p === 'a' || p === 'b')) return 'Both ends';
+    const onBranch = line.provenance.some((p) => branches.has(placeOf(p)));
+    if (placed.size > 1 && line.grouped === true && !onBranch && [...placed].every((p) => p !== undefined)) return 'Both ends';
+    // one part at an end and on a branch: each place with what it is there
+    if (placed.size > 1 && line.grouped === true && onBranch && (line.category === 'connector' || line.category === 'termination')) {
+      const each = [...new Set(line.provenance.map((p) => facts([whereIs(placeOf(p)), design.instances.connectors.find((c) => c.id === placeOf(p))?.role])))];
+      if (each.every((text) => text !== '')) return each.join('; ');
+    }
     if (placed.size > 1) return line.location;
-    const end = side === 'a' ? 'Source end' : side === 'b' ? 'Destination end' : undefined;
+    const end = placed.size === 1 ? whereIs(id) : undefined;
     // a line of one part serving several roles (two identical plugs grouped) names the end alone
     const roles = [...new Set(line.provenance.map((p) => design.instances.connectors.find((c) => c.id === placeOf(p))?.role))];
     const role = roles.length === 1 ? roles[0] : undefined;

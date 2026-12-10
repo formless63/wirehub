@@ -42,6 +42,8 @@ import {
   fittedSeparately,
   integratedConnectorDuplicates,
   isGroundPin,
+  mainLineOf,
+  mainLineRoot,
   passThroughRuns,
   ncPinsAt,
   ncPinsText,
@@ -396,6 +398,33 @@ export interface Drawing {
    * the centre (several on one segment spread evenly). Absent before bands 7, or when there is none.
    */
   inlineParts?: InlinePart[];
+  /** the trunk continues through a breakout: the line it makes (`MainLine`). Absent when no leg continues. */
+  mainLine?: MainLine;
+}
+
+/**
+ * The cable's main line, where the trunk continues through a breakout (a leg marked `continues`):
+ * its segments in reading order, end a first, and the breakouts it runs through. The sheet's two
+ * ends are this line's ends, its length is the line's, and each breakout is drawn on the cable
+ * where it sits, its other legs leaving it as branches.
+ */
+export interface MainLine {
+  /** each segment of the line and its length (mm), when the design gives one */
+  segments: { segment: string; lengthMm?: number }[];
+  /** the breakouts along it, in order */
+  breakouts: MainLineBreakout[];
+}
+
+export interface MainLineBreakout {
+  id: string;
+  /** it sits between `segments[after]` and the next one */
+  after: number;
+  /** the side of the sheet its trunk lies on; its legs leave towards the other */
+  trunkSide: Side;
+  /** the mold part's mechanical instance, when it has one */
+  mold?: string;
+  /** the legs that branch off the line here, in the design's leg order */
+  branches: string[];
 }
 
 /** A mold placed along a segment (`Drawing.inlineParts`). */
@@ -453,7 +482,8 @@ function count(n: number): string {
 /**
  * The segment the sheet is about: the one with the most cores (a 300 mm AV
  * link's trunk beats its longer 2-core audio lead), then the longest, then
- * the first.
+ * the first. Where that one is a leg its breakout's trunk continues on
+ * (`continues`), the trunk it continues: the root of its main line.
  */
 export function trunkSegment(design: CableDesign, db: Db): SegmentInstance | undefined {
   const cores = (segment: SegmentInstance): number => {
@@ -476,7 +506,9 @@ export function trunkSegment(design: CableDesign, db: Db): SegmentInstance | und
     const more = cores(segment) - cores(best);
     if (more > 0 || (more === 0 && (segment.lengthMm ?? 0) > (best.lengthMm ?? 0))) best = segment;
   }
-  return best;
+  if (best === undefined) return undefined;
+  const root = mainLineRoot(design, best.id);
+  return root === best.id ? best : (design.instances.segments.find((segment) => segment.id === root) ?? best);
 }
 
 interface Core {
@@ -771,9 +803,9 @@ export function withoutRingColor(material: string): string {
   return material.replace(new RegExp(`,\\s*(?:${words})\\s*$`, 'i'), '');
 }
 
-/** The splitter a lead leaves: a breakout whose legs include it and whose trunk is not the cable's. */
-function splitterOf(design: CableDesign, segment: string, trunk: string | undefined): string | undefined {
-  return breakoutsOf(design).find((b) => b.trunk.segment !== trunk && b.legs.some((l) => l.segment === segment))?.id;
+/** The splitter a lead leaves: a breakout whose legs include it and whose trunk is not on the cable's main line. */
+function splitterOf(design: CableDesign, segment: string, line: ReadonlySet<string>): string | undefined {
+  return breakoutsOf(design).find((b) => !line.has(b.trunk.segment) && b.legs.some((l) => l.segment === segment))?.id;
 }
 
 /**
@@ -809,6 +841,18 @@ export function deriveDrawing(design: CableDesign, db: Db, meta: DrawingMeta = {
   const bands8 = meta.rules === undefined;
   const trunk = trunkSegment(design, db);
   const wire = trunk === undefined ? undefined : findWire(db, trunk.def);
+  // the main line: the trunk, and every segment it continues on through a breakout (`continues`).
+  // The sheet's ends are the line's ends; with no continuing leg they are the trunk's own
+  const line = trunk === undefined ? [] : mainLineOf(design, trunk.id);
+  const onLine = new Set(line.map((step) => step.segment));
+  const lineEnd = (side: Side): { segment: string; end: Side } | undefined => {
+    const step = side === 'a' ? line[0] : line[line.length - 1];
+    if (step === undefined) return undefined;
+    return { segment: step.segment, end: side === 'a' ? step.from : step.from === 'a' ? 'b' : 'a' };
+  };
+  const lineEnds = { a: lineEnd('a'), b: lineEnd('b') };
+  /** is this joint end the main line's end on `side`? */
+  const atLineEnd = (ref: { instance: string; end?: Side }, side: Side): boolean => ref.instance === lineEnds[side]?.segment && ref.end === lineEnds[side]?.end;
   const graph = buildGraph(design, db);
   // the design's own connectivity problems come first: a joint to a pin that is not there is
   // missing from every walk below, so the sheet must say so rather than draw an open end
@@ -924,11 +968,17 @@ export function deriveDrawing(design: CableDesign, db: Db, meta: DrawingMeta = {
     const def = seed.connectorDef === undefined ? undefined : findConnector(db, seed.connectorDef);
     return def?.gender === 'female' && /3\.5|trs/i.test(def.family ?? '');
   };
+  // a line that runs on through a breakout ends at the plug on its last segment: that plug is the
+  // end's face, however many conductors a branch takes
+  const endsLine = (seed: PortSeed, side: Side): boolean =>
+    design.joints.some((j) => (j.a.instance === seed.instance && atLineEnd(j.b, side)) || (j.b.instance === seed.instance && atLineEnd(j.a, side)));
   const pickPrimary = (side: Side): PortSeed | undefined => {
     let best: PortSeed | undefined;
     const plugsHere = seedList.some((seed) => sideOf(seed) === side && !isJackSeed(seed));
+    const continued = lineEnds[side] !== undefined && lineEnds[side]!.segment !== trunk?.id && seedList.some((seed) => sideOf(seed) === side && endsLine(seed, side));
     for (const seed of seedList) {
       if (sideOf(seed) !== side) continue;
+      if (continued && !endsLine(seed, side)) continue;
       if (plugsHere && isJackSeed(seed)) continue;
       if (best === undefined || landings(seed, side) > landings(best, side)) best = seed;
     }
@@ -947,10 +997,10 @@ export function deriveDrawing(design: CableDesign, db: Db, meta: DrawingMeta = {
     .sort((x, y) => rank(x.seed) - rank(y.seed) || x.index - y.index);
 
   const ports: DrawingPort[] = ordered.map(({ seed, side }, index) => {
-    const lead = leadOf(design, db, seed.instance, trunk?.id);
+    const lead = leadOf(design, db, seed.instance, onLine);
     const material = meta.materials?.[seed.key] ?? faceMaterial(seed, db, lead.angled === true);
     // today's sheet: a plug's ring colour is not part of what it is ("Male RCA, Red" is a Male RCA)
-    const splitter = current && lead.leadSegment !== undefined ? splitterOf(design, lead.leadSegment, trunk?.id) : undefined;
+    const splitter = current && lead.leadSegment !== undefined ? splitterOf(design, lead.leadSegment, onLine) : undefined;
     return {
       designator: `P${index + 1}`,
       instance: seed.instance,
@@ -983,7 +1033,7 @@ export function deriveDrawing(design: CableDesign, db: Db, meta: DrawingMeta = {
   const strippedEnd = (end: Side): boolean =>
     trunk !== undefined &&
     !ports.some((p) => p.side === end) &&
-    !design.joints.some((j) => [j.a, j.b].some((r) => r.instance === trunk.id && r.end === end));
+    !design.joints.some((j) => [j.a, j.b].some((r) => atLineEnd(r, end)));
   const stripped = { a: strippedEnd('a'), b: strippedEnd('b') };
 
   // a placed sub-assembly is referenced by its instance ("LEAD-1"), as its BOM line is
@@ -1188,7 +1238,7 @@ export function deriveDrawing(design: CableDesign, db: Db, meta: DrawingMeta = {
   // board, is a breakout: no face, a molded hood and a lead to each plug
   // — or, first, where the design says so: the trunk end sits in a breakout
   const modelBreakout = (side: Side) =>
-    trunk === undefined ? undefined : breakoutsOf(design).find((b) => b.trunk.segment === trunk.id && b.trunk.end === side);
+    trunk === undefined ? undefined : breakoutsOf(design).find((b) => atLineEnd({ instance: b.trunk.segment, end: b.trunk.end }, side));
   const breakoutSide = (side: Side): boolean => {
     if (modelBreakout(side) !== undefined) return true;
     const onSide = ports.filter((p) => p.side === side);
@@ -1317,7 +1367,7 @@ export function deriveDrawing(design: CableDesign, db: Db, meta: DrawingMeta = {
       [
         [j.a, j.b],
         [j.b, j.a],
-      ].filter(([mine, other]) => mine!.instance === trunk?.id && mine!.end === side && subIds.has(other!.instance)).map(([, other]) => other!.instance),
+      ].filter(([mine, other]) => atLineEnd(mine!, side) && subIds.has(other!.instance)).map(([, other]) => other!.instance),
     );
     const ends = [...new Set([...boards, ...[...new Set([...reached, ...jointed])].sort()])];
     return ends.length === 0 ? undefined : ends.map((b) => b.toUpperCase()).join(', ');
@@ -1635,12 +1685,33 @@ export function deriveDrawing(design: CableDesign, db: Db, meta: DrawingMeta = {
       (pins) => pins !== undefined && Object.values(pins).some((state) => state.kind === 'ground'),
     );
 
+  // the length the sheet prints is the main line's: the trunk's own, plus every segment it
+  // continues on (none of it when any of them has no length)
+  const lineLengths = line.map((step) => design.instances.segments.find((s) => s.id === step.segment)?.lengthMm);
+  const lineMm = lineLengths.every((mm) => mm !== undefined) && line.length > 0 ? (lineLengths as number[]).reduce((sum, mm) => sum + mm, 0) : undefined;
   const lengths =
     meta.lengths !== undefined && meta.lengths.length > 0
       ? meta.lengths
-      : trunk?.lengthMm === undefined
+      : lineMm === undefined
         ? []
-        : [{ suffix: '', mm: Math.round(trunk.lengthMm) }];
+        : [{ suffix: '', mm: Math.round(lineMm) }];
+  const lineBreakouts: MainLineBreakout[] = [];
+  line.forEach((step, after) => {
+    const breakout = step.through === undefined ? undefined : breakoutsOf(design).find((b) => b.id === step.through);
+    if (breakout === undefined) return;
+    lineBreakouts.push({
+      id: breakout.id,
+      after,
+      // read towards the root, a leg comes before its trunk: the trunk is on the far side
+      trunkSide: breakout.trunk.segment === step.segment ? 'a' : 'b',
+      ...(breakout.mould === undefined ? {} : { mold: breakout.mould }),
+      branches: breakout.legs.filter((l) => !onLine.has(l.segment)).map((l) => l.segment),
+    });
+  });
+  const mainLine: MainLine | undefined =
+    line.length < 2
+      ? undefined
+      : { segments: line.map((step, i) => ({ segment: step.segment, ...(lineLengths[i] === undefined ? {} : { lengthMm: Math.round(lineLengths[i]!) }) })), breakouts: lineBreakouts };
 
   return {
     title: meta.title ?? design.label,
@@ -1687,6 +1758,7 @@ export function deriveDrawing(design: CableDesign, db: Db, meta: DrawingMeta = {
     ...(endViews.length === 0 ? {} : { endViews }),
     ...(current ? { leadBom } : {}),
     ...(inlineParts.length === 0 ? {} : { inlineParts }),
+    ...(mainLine === undefined ? {} : { mainLine }),
   };
 }
 
@@ -1802,15 +1874,16 @@ interface Lead {
 /**
  * The non-trunk segment soldered to a plug — its lead — and that lead's
  * length; whether the plug is a 90° one (a right-angle lead stock, or the
- * instance says so) and a molded one.
+ * instance says so) and a molded one. A segment the trunk continues on
+ * (`line`: the cable's main line) is no lead.
  */
-function leadOf(design: CableDesign, db: Db, instance: string, trunk: string | undefined): Lead {
+function leadOf(design: CableDesign, db: Db, instance: string, line: ReadonlySet<string>): Lead {
   const out: Lead = {};
   const connector = design.instances.connectors.find((c) => c.id === instance);
   const words = `${connector?.role ?? ''} ${connector?.note ?? ''}`;
   if (ANGLED.test(words)) out.angled = true;
   if (MOLDED.test(words)) out.molded = true;
-  const segments = new Set(design.instances.segments.filter((s) => s.id !== trunk).map((s) => s.id));
+  const segments = new Set(design.instances.segments.filter((s) => !line.has(s.id)).map((s) => s.id));
   for (const joint of design.joints) {
     const pair = [joint.a, joint.b];
     const plug = pair.find((ref) => ref.instance === instance);

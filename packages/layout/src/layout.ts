@@ -1133,7 +1133,11 @@ export function layoutSchematic(
   );
   const isMoldLeg = (band: BandPlan): boolean =>
     mold !== undefined && topology.branches.some((item) => item.segmentId === band.segmentId && item.breakout === mold.id);
-  const moldLegs = bandPlans.slice(1).filter(isMoldLeg);
+  // the leg the trunk continues on comes first: it sits level with the trunk band, so the main
+  // line reads straight across, and the other legs stack under it
+  const onward = mold?.legs.find((leg) => leg.continues === true)?.segment;
+  const legBands = bandPlans.slice(1).filter(isMoldLeg);
+  const moldLegs = onward === undefined ? legBands : [...legBands.filter((band) => band.segmentId === onward), ...legBands.filter((band) => band.segmentId !== onward)];
   const branchBands = bandPlans.slice(1).filter((band) => !isMoldLeg(band));
   // a connector the mold houses needs room for its own
   // drawing too — reserved here, before anything downstream is placed off the

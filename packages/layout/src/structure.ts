@@ -13,6 +13,8 @@ import {
   designInstances,
   findComponent,
   findPcba,
+  mainLineOf,
+  mainLineRoot,
   parseTerminalKey,
   terminalKey,
   type CableDesign,
@@ -225,6 +227,26 @@ export function analyzeTopology(design: CableDesign, db: Db): Topology {
     if (terminals.size > bestScore) {
       bestScore = terminals.size;
       trunkId = segment.id;
+    }
+  }
+  // a trunk that continues through a breakout (a leg marked `continues`) is one main line: its
+  // segments count together, the line with the most joints is the cable, and its trunk is the
+  // breakout's trunk, however many joints a branch off it carries
+  const lines = new Map<string, Set<string>>();
+  for (const breakout of design.instances.breakouts ?? []) {
+    if (breakout.legs.every((leg) => leg.continues !== true)) continue;
+    const root = mainLineRoot(design, breakout.trunk.segment);
+    if (!lines.has(root)) lines.set(root, new Set(mainLineOf(design, root).map((step) => step.segment)));
+  }
+  let lineScore = -1;
+  for (const [root, members] of lines) {
+    const terminals = new Set<string>();
+    for (const key of usedTerminals) {
+      if (members.has(parseTerminalKey(key).instance)) terminals.add(key);
+    }
+    if (terminals.size > lineScore) {
+      lineScore = terminals.size;
+      trunkId = root;
     }
   }
 

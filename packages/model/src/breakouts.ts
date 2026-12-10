@@ -13,6 +13,9 @@
  *   end, to a jack housed in the mold or spliced onto a leg's conductor);
  * - **nc** — cut back in the mold, landed nowhere, with a reason.
  *
+ * A leg may carry the trunk on (`continues`): the cable's main line runs through
+ * the breakout along it and the other legs branch off (`mainLineOf`).
+ *
  * Presentation-free: everything here is a pure read (or a pure edit) of the
  * design and its definitions.
  */
@@ -26,6 +29,7 @@ import {
   type BreakoutConductor,
   type BreakoutFate,
   type BreakoutInstance,
+  type BreakoutLeg,
   type CableDesign,
   type Db,
   type Issue,
@@ -81,6 +85,75 @@ export function breakoutAt(
 export function breakoutEndOf(breakout: BreakoutInstance, segment: string): End | undefined {
   if (breakout.trunk.segment === segment) return breakout.trunk.end;
   return breakout.legs.find((l) => l.segment === segment)?.end;
+}
+
+/* ------------------------------------------------------------------ *
+ * The main line: a trunk that carries on through a breakout
+ * ------------------------------------------------------------------ */
+
+/**
+ * The leg a breakout's trunk carries on along (`continues`), when it names one. The first, should
+ * a breakout wrongly name several (`breakoutIssues` reports that).
+ */
+export function continuingLeg(breakout: Pick<BreakoutInstance, 'legs'>): BreakoutLeg | undefined {
+  return breakout.legs.find((l) => l.continues === true);
+}
+
+/** One segment of a main line, in the order the line is read. */
+export interface MainLineSegment {
+  segment: string;
+  /** the end the line enters the segment by */
+  from: End;
+  /** the breakout at its far end that the line carries on through; absent on the last segment */
+  through?: string;
+}
+
+/**
+ * The segment a main line is counted from: `segment` itself or, while it is a breakout's
+ * continuing leg, that breakout's trunk.
+ */
+export function mainLineRoot(design: Pick<CableDesign, 'instances'>, segment: string): string {
+  const seen = new Set<string>();
+  let at = segment;
+  for (;;) {
+    seen.add(at);
+    const up = breakoutsOf(design).find((b) => continuingLeg(b)?.segment === at);
+    if (up === undefined || seen.has(up.trunk.segment)) return at;
+    at = up.trunk.segment;
+  }
+}
+
+/**
+ * The main line `segment` lies on: its root (`mainLineRoot`) and every segment reached from
+ * either end of the root through continuing legs, in the order the line is read, the root from
+ * its end `a` to its end `b`. A design that names no continuing leg has lines of one segment.
+ */
+export function mainLineOf(design: Pick<CableDesign, 'instances'>, segment: string): MainLineSegment[] {
+  const root = mainLineRoot(design, segment);
+  const seen = new Set([root]);
+  // out of `exit` of `start`, as far as continuing legs lead
+  const walk = (start: string, exit: End): { leg: BreakoutLeg; breakout: string }[] => {
+    const steps: { leg: BreakoutLeg; breakout: string }[] = [];
+    let at = start;
+    let end = exit;
+    for (;;) {
+      const here = breakoutAt(design, at, end);
+      const next = here?.role === 'trunk' ? continuingLeg(here.breakout) : undefined;
+      if (here === undefined || next === undefined || seen.has(next.segment)) return steps;
+      seen.add(next.segment);
+      steps.push({ leg: next, breakout: here.breakout.id });
+      at = next.segment;
+      end = next.end === 'a' ? 'b' : 'a';
+    }
+  };
+  const before = walk(root, 'a');
+  const after = walk(root, 'b');
+  const line: MainLineSegment[] = [];
+  // the legs out of the root's end `a` are read towards it: each from its far end into its breakout
+  for (const step of [...before].reverse()) line.push({ segment: step.leg.segment, from: step.leg.end === 'a' ? 'b' : 'a', through: step.breakout });
+  line.push({ segment: root, from: 'a', ...(after[0] === undefined ? {} : { through: after[0].breakout }) });
+  after.forEach((step, i) => line.push({ segment: step.leg.segment, from: step.leg.end, ...(after[i + 1] === undefined ? {} : { through: after[i + 1]!.breakout }) }));
+  return line;
 }
 
 /** The electrical element paths an entry stands for (a group → its conductors and screens). */
@@ -235,7 +308,8 @@ function landingsOf(design: CableDesign, db: Db, segment: SegmentInstance, path:
  * trunk end and of each leg end is accounted for exactly once; a through
  * conductor continues on a leg of the same stock that carries it, and is
  * soldered to nothing at the mold; a terminated one lands; an NC one has a
- * reason and lands nowhere. A design with breakouts is schema v4.
+ * reason and lands nowhere; the trunk continues on one leg at most, and that leg
+ * should take at least one of its conductors uncut. A design with breakouts is schema v4.
  */
 export function breakoutIssues(design: CableDesign, db: Db): Issue[] {
   const issues: Issue[] = [];
@@ -299,6 +373,18 @@ export function breakoutIssues(design: CableDesign, db: Db): Issue[] {
     if (breakout.legs.some((l) => l.segment === breakout.trunk.segment)) {
       issues.push(issue('breakout-leg-is-trunk', `breakout '${breakout.id}': its trunk '${breakout.trunk.segment}' is also one of its legs`, where));
     }
+    const continuing = breakout.legs.filter((l) => l.continues === true);
+    if (continuing.length > 1) {
+      issues.push(
+        issue(
+          'breakout-continues-twice',
+          `breakout '${breakout.id}' says its trunk continues on ${continuing.map((l) => `'${l.segment}'`).join(' and ')}: a trunk carries on along one leg at most`,
+          where,
+        ),
+      );
+    }
+    /** the legs a conductor passes through to or from the trunk */
+    const throughLegs = new Set<string>();
 
     // accounting
     const accounted = new Map<string, BreakoutFate>();
@@ -342,6 +428,8 @@ export function breakoutIssues(design: CableDesign, db: Db): Issue[] {
           }
           account(key(entry.segment, path, end), 'through', at);
           account(key(leg.id, path, legEnd), 'through', at);
+          if (entry.segment === breakout.trunk.segment) throughLegs.add(leg.id);
+          else if (leg.id === breakout.trunk.segment) throughLegs.add(entry.segment);
           for (const k of [key(entry.segment, path, end), key(leg.id, path, legEnd)]) {
             if (jointed.has(k)) issues.push(issue('breakout-through-jointed', spell`${k} passes through the mold uncut, so nothing can be soldered to it there`, at));
           }
@@ -375,6 +463,17 @@ export function breakoutIssues(design: CableDesign, db: Db): Issue[] {
         }
       }
     });
+    for (const leg of continuing) {
+      if (!segments.has(leg.segment) || throughLegs.has(leg.segment)) continue;
+      issues.push(
+        issue(
+          'breakout-continues-no-through',
+          `breakout '${breakout.id}' says its trunk continues on '${leg.segment}', but none of the trunk's conductors pass through onto it`,
+          where,
+          'warning',
+        ),
+      );
+    }
     for (const e of ends) {
       const segment = segments.get(e.segment);
       const wire = segment === undefined ? undefined : findWire(db, segment.def);
@@ -416,6 +515,8 @@ export interface BreakoutLegView {
   scope?: string[];
   /** element paths that continue uncut from the trunk onto this leg */
   through: string[];
+  /** the trunk carries on along this leg (the design's `continues`); absent on a branch */
+  continues?: true;
 }
 
 export interface BreakoutView {
@@ -485,6 +586,7 @@ export function breakoutViews(design: CableDesign, db: Db): BreakoutView[] {
           ...(seg?.lengthMm === undefined ? {} : { lengthMm: seg.lengthMm }),
           ...(seg?.scope === undefined ? {} : { scope: [...seg.scope] }),
           through: rows.filter((r) => r.fate === 'through' && r.to.some((t) => t.instance === l.segment)).map((r) => r.path),
+          ...(l.continues === true ? { continues: true as const } : {}),
         };
       }),
       housed: [...(breakout.housed ?? [])],
@@ -746,6 +848,22 @@ export function attachBreakoutLeg(design: CableDesign, db: Db, breakoutId: strin
   out.instances.segments.push(leg);
   breakout.legs.push({ segment: id, end });
   for (const path of topEntries(wire, leg)) breakout.conductors.push({ segment: id, path, fate: 'nc', reason: 'not used' });
+  return out;
+}
+
+/**
+ * Say which leg a breakout's trunk continues on (`leg`), or that none does (`undefined`): the leg
+ * named becomes the only continuing one.
+ */
+export function setBreakoutContinuation(design: CableDesign, breakoutId: string, leg: string | undefined): CableDesign {
+  const out = clone(design);
+  const breakout = breakoutsOf(out).find((b) => b.id === breakoutId);
+  if (breakout === undefined) throw new Error(`no breakout '${breakoutId}'`);
+  if (leg !== undefined && !breakout.legs.some((l) => l.segment === leg)) throw new Error(`'${leg}' is not a leg of breakout '${breakoutId}'`);
+  for (const l of breakout.legs) {
+    if (l.segment === leg) l.continues = true;
+    else delete l.continues;
+  }
   return out;
 }
 

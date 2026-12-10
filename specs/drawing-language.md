@@ -355,3 +355,17 @@ A module reaches the hook through its `bench` contribution (`docs/modules.md`): 
 `@wirehub/model` `bench-types.ts`) that match on connector, family, wire or stock family and
 carry steps with text, images, tools and checks. The bench types are hoisted into the model so
 `@wirehub/modules` can name them.
+
+The sheet's pages follow the cable (`deriveBench`, `trunkSides`): a source end, a destination end,
+and each part filed at the end it is reached from. Where a breakout continues the trunk
+(`continues`, SPEC "Breakouts"), the two ends are the main line's: its first free end is the
+source end and its last the destination end, so that page's title, figure, landings and crimp
+table all name the plug the line ends on. What hangs off a breakout the line runs through is a
+**branch** (`Bench.branches`, `branchSides`): its plug, both ends of its lead, the trunk where it
+is opened and the breakout's conductor list are one page, `Branch` (`Branch bk2` when the line has
+several), between the two end pages; the parts list pulls its parts for `Branch`, and the assembly
+page gives it a column of its own. A piece of the line past a breakout, of the trunk's stock, is
+cut and prepared with the trunk, and the wire labels read the whole line as one run: one
+designation, `-A` at its first free end and `-B` at its last, none where it passes through, and a
+run named on a label by its designation. `branches` is absent, and every page is as it was, when no
+leg is marked. A provider's `end` and `assembly` hooks are called for a branch as for an end.

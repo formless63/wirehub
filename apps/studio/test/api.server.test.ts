@@ -21,6 +21,7 @@ import {
   type WorkbenchDeps,
 } from '../server/api.ts';
 import { cableListEntry } from '../src/cable-list.ts';
+import { mainLineDesign } from '../../../packages/model/test/fixtures/main-line.ts';
 import {
   designPath,
   fileDesignStore,
@@ -493,6 +494,16 @@ describe('the structural gate', () => {
   it('accepts a real catalog design unchanged', async () => {
     const result = readDesignBody(structuredClone(REAL));
     expect(result.ok).toBe(true);
+  });
+
+  it('keeps the leg a breakout’s trunk continues on, in and back out', async () => {
+    const sent = mainLineDesign();
+    const result = readDesignBody(JSON.parse(JSON.stringify(sent)));
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    const stored = JSON.parse(formatDesignJson(result.design)) as CableDesign;
+    expect(stored.instances.breakouts).toEqual(sent.instances.breakouts);
+    expect(stored.instances.breakouts?.[0]?.legs[0]).toEqual({ segment: 'w1', end: 'a', continues: true });
   });
 });
 

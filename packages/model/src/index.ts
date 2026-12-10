@@ -476,7 +476,7 @@ export { ringColorIssues, ringColorOf } from './ring-color.ts';
 
 // Breakouts: pass-through vs terminated conductors at a mold
 export { BREAKOUT_SCHEMA_VERSION, MAX_SCHEMA_VERSION } from './model.ts';
-export type { BreakoutConductor, BreakoutFate, BreakoutInstance } from './model.ts';
+export type { BreakoutConductor, BreakoutFate, BreakoutInstance, BreakoutLeg } from './model.ts';
 export { schemaVersionFor } from './body.ts';
 // one schema version on disk; the only reader of older ones
 export { READABLE_SCHEMA_VERSIONS, isReadableSchemaVersion, upgradeDesignSchema } from './migrate-schema.ts';
@@ -490,10 +490,14 @@ export {
   breakoutJoints,
   breakoutsOf,
   breakoutViews,
+  continuingLeg,
   inScope,
+  mainLineOf,
+  mainLineRoot,
   passThroughRuns,
   removeBreakout,
   segmentElectricalPaths,
+  setBreakoutContinuation,
   setBreakoutFate,
   splitSegmentAtBreakout,
   throughPairs,
@@ -505,6 +509,7 @@ export type {
   BreakoutView,
   FateOptions,
   LegOptions,
+  MainLineSegment,
   PassThroughRun,
   SplitOptions,
   ThroughPair,
@@ -619,7 +624,7 @@ export type { DeclaredProcess, ProcessDefinition, ProcessDerive, ProcessMatch, P
 
 // ---- bench build sheet types and the work-instruction hook ----
 export { benchRuleProblems, benchRulesProvider } from './bench-types.ts';
-export type { Bench, BenchEnd, BenchPhase, BenchStepRule, BenchStepsProvider, BoardFace, Bridge, EndSide, Landing, LandingElement, LandingTarget, SegmentEnd, ShellSet, Step, StockElement, StripRow, StripTreatment, Termination } from './bench-types.ts';
+export type { Bench, BenchBranch, BenchEnd, BenchPhase, BenchStepRule, BenchStepsProvider, BoardFace, Bridge, EndSide, Landing, LandingElement, LandingTarget, SegmentEnd, ShellSet, Step, StockElement, StripRow, StripTreatment, Termination } from './bench-types.ts';
 
 // ---- the device resolver: devices, conditioning recipes, hazards, ranked options, derived designs, recipes ----
 export {

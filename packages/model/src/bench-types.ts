@@ -154,9 +154,22 @@ export interface BenchEnd {
   removedPins?: { instance: string; prefix?: string; pins: string[] }[];
 }
 
+/**
+ * The work where the main line runs through a breakout (`BreakoutLeg.continues`): the legs that
+ * branch off there and the parts they carry, built as a group of their own between the two ends.
+ * `side` is `b`: a branch's parts are drawn at the far end of their leg, as a destination end's are.
+ */
+export interface BenchBranch extends BenchEnd {
+  /** the breakout the branch leaves the main line at */
+  breakout: string;
+}
+
 export interface Bench {
   designId: string;
+  /** the two ends of the cable; with a main line, its first and its last free end */
   ends: BenchEnd[];
+  /** the branches off the main line, in the order it reaches them; absent when no breakout continues the trunk */
+  branches?: BenchBranch[];
 }
 
 /* ------------------------------------------------------------------ *

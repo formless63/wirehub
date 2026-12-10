@@ -7,6 +7,7 @@
  * - **split** a segment at a point into a breakout — everything passes through;
  * - mark each conductor **pass-through / terminated / NC** (terminating a
  *   pass-through splices it back onto its leg in the mold; NC asks why);
+ * - say which leg the **trunk continues on** (the cable's main line), or none;
  * - **attach a leg** of a stock; **remove** a breakout that is only a split.
  */
 
@@ -15,10 +16,12 @@ import {
   breakoutAt,
   breakoutFates,
   breakoutsOf,
+  continuingLeg,
   findWire,
   isTrimmedFoil,
   removeBreakout,
   segmentElectricalPaths,
+  setBreakoutContinuation,
   setBreakoutFate,
   splitSegmentAtBreakout,
   terminalKey,
@@ -200,6 +203,19 @@ export function BreakoutPanel({ state, id }: { state: EditorState; id: string })
             const seg = design.instances.segments.find((s) => s.id === l.segment);
             return `${l.segment} (${seg?.lengthMm === undefined ? 'length TBD' : `${seg.lengthMm} mm`})`;
           }).join(', ')}
+        </dd>
+        <dt>trunk continues on</dt>
+        <dd>
+          <Select
+            className="cs-select"
+            value={continuingLeg(breakout)?.segment ?? NONE}
+            aria-label="the leg the trunk continues on"
+            onValueChange={(value) => {
+              const leg = fromNone(value);
+              apply(leg === '' ? `${id}: every leg is a branch` : `${id}: the trunk continues on ${leg}`, () => setBreakoutContinuation(design, id, leg === '' ? undefined : leg));
+            }}
+            options={[{ value: NONE, label: 'no leg (every leg branches)' }, ...breakout.legs.map((l) => ({ value: l.segment, label: l.segment }))]}
+          />
         </dd>
       </dl>
       <ul className="cs-breakout-rows">

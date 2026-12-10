@@ -70,8 +70,8 @@ export type {
 } from './passages.ts';
 
 export { benchOptions, buildSheetBody, renderBuildSheet, scopeSvgStyles, terminationLine } from './build-sheet.ts';
-export { deriveBench, landingKey, stockElements, trunkSides } from './bench/model.ts';
-export type { Bench, BenchEnd, Landing, LandingElement, LandingTarget, SegmentEnd, StripRow, Termination } from './bench/model.ts';
+export { branchName, branchSides, deriveBench, landingKey, stockElements, trunkSides } from './bench/model.ts';
+export type { Bench, BenchBranch, BenchEnd, Landing, LandingElement, LandingTarget, SegmentEnd, StripRow, Termination } from './bench/model.ts';
 export { DEFAULT_DESIGNER, headerHtml, sheetHeader, variationsOf } from './bench/header.ts';
 export type { DocumentFacts, SheetHeader, Variation } from './bench/header.ts';
 export { benchSheetBody } from './bench/render.ts';

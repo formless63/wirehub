@@ -6,7 +6,8 @@
  *
  * - **runs**: every wire segment as a straight line of its true `lengthMm`;
  *   the trunk first, then each breakout's legs fanned out from the breakout
- *   point at a fixed branch step;
+ *   point at a fixed branch step; a leg the trunk continues on runs straight
+ *   on, and the other legs of its breakout branch off to one side;
  * - **pegs**: a numbered fixture point at every free end and at every breakout;
  * - **connectors**: a glyph at each free end naming what the end lands on;
  * - **molds**: a glyph at each breakout, named after its mechanical part;
@@ -23,7 +24,7 @@
  */
 
 import { spell } from '@wirehub/model';
-import { breakoutAt, findComponent, findConnector, findMechanical, findPcba, findWire, flattenSubassemblies, hasSubassemblies, type CableDesign, type Db, type SegmentInstance, endName } from '@wirehub/model';
+import { breakoutAt, continuingLeg, findComponent, findConnector, findMechanical, findPcba, findWire, flattenSubassemblies, hasSubassemblies, mainLineOf, type CableDesign, type Db, type SegmentInstance, endName } from '@wirehub/model';
 
 import { brandFontFaces, brandStack } from './drawing/brand-font.ts';
 import { PAPER_IDS, frameGeometry, frameSpecFor, frameSvgGroup, paperSize, plexFontFaceCss, type PaperId, type SheetFrameSpec } from './frame/index.ts';
@@ -37,7 +38,7 @@ import { compareStrings, escapeHtml } from './text.ts';
 
 type End = 'a' | 'b';
 
-/** Degrees between neighbouring legs of one breakout (a Y's legs sit at plus and minus half of it). */
+/** Degrees between neighbouring legs of one breakout (a Y's legs sit at plus and minus half of it; a branch off a main line leaves at this angle). */
 export const BRANCH_STEP_DEG = 30;
 /** A run with no `lengthMm` is drawn this long, dashed, and called out. */
 export const NOMINAL_LENGTH_MM = 200;
@@ -237,6 +238,25 @@ export function deriveFormboard(given: CableDesign, givenDb: Db, options: Formbo
     const breakout = (design.instances.breakouts ?? []).find((b) => b.id === breakoutId);
     if (breakout === undefined) return;
     const members = [breakout.trunk, ...breakout.legs].filter((m) => !(m.segment === skip.segment && m.end === skip.end));
+    const on = continuingLeg(breakout);
+    if (on !== undefined) {
+      // the main line runs straight through: the trunk and the leg it continues on lie on one
+      // line, and every other leg leaves that line at the branch step, one after another on one
+      // side of it (under a line drawn left to right)
+      const branches = breakout.legs.filter((l) => l !== on);
+      const same = (m: { segment: string; end: End }, n: { segment: string; end: End }): boolean => m.segment === n.segment && m.end === n.end;
+      const arrived = same(skip, breakout.trunk) ? 'trunk' : same(skip, on) ? 'on' : 'branch';
+      const side = arrived === 'on' ? -1 : 1;
+      // the direction the continuing leg leaves the breakout in
+      const onward =
+        arrived === 'trunk' ? outward : arrived === 'on' ? outward + 180 : outward + 180 - BRANCH_STEP_DEG * (branches.findIndex((l) => same(l, skip)) + 1);
+      for (const member of members) {
+        const angle = same(member, breakout.trunk) ? onward + 180 : same(member, on) ? onward : onward + side * BRANCH_STEP_DEG * (branches.indexOf(member as (typeof branches)[number]) + 1);
+        const turned = ((((angle - outward) % 360) + 540) % 360) - 180;
+        place(member.segment, member.end, at, outward + turned, parent, turned);
+      }
+      return;
+    }
     members.forEach((member, index) => {
       const angle = outward + BRANCH_STEP_DEG * (index - (members.length - 1) / 2);
       place(member.segment, member.end, at, angle, parent, angle - outward);
@@ -290,15 +310,25 @@ export function deriveFormboard(given: CableDesign, givenDb: Db, options: Formbo
     }
   };
 
-  // the components of the design, trunk's first, each laid out below the one before
-  const order = [...segments.filter((s) => s.id === trunk?.id), ...segments.filter((s) => s.id !== trunk?.id)];
+  // the components of the design, trunk's first, each laid out below the one before; a trunk that
+  // continues through a breakout is laid out from the start of its main line, so the whole line
+  // runs along the board
+  const line = trunk === undefined ? [] : mainLineOf(design, trunk.id);
+  const head = line.length > 1 ? line[0] : undefined;
+  const rootId = head?.segment ?? trunk?.id;
+  const order = [...segments.filter((s) => s.id === rootId), ...segments.filter((s) => s.id !== rootId)];
   let nextY = 0;
   let first = true;
   const extent = (): number => runs.reduce((m, r) => Math.max(m, r.from.y, r.to.y), 0);
   for (const segment of order) {
     if (placed.has(segment.id)) continue;
     // a leg or trunk of a breakout is placed by its breakout, from the root run of its tree
-    const start: End = breakoutAt(design, segment.id, 'a') !== undefined && breakoutAt(design, segment.id, 'b') === undefined ? 'b' : 'a';
+    const start: End =
+      head !== undefined && segment.id === head.segment
+        ? head.from
+        : breakoutAt(design, segment.id, 'a') !== undefined && breakoutAt(design, segment.id, 'b') === undefined
+          ? 'b'
+          : 'a';
     const origin: BoardPoint = { x: 0, y: first ? 0 : nextY };
     if (!first) notes.push(`${segment.id} is a separate run, drawn below the main board.`);
     // a root whose start end sits in a breakout fans that breakout out behind it

@@ -5,15 +5,18 @@
  * the connector, else the connector or its body — and every part at one scale, so they stand in
  * proportion. The cable between them is schematic: a band of the stock's diameter with a break
  * mark. A breakout's legs leave its mold as coloured lines in the design's order, to a column of
- * plugs; a separate lead (a whip) hangs under its end. Balloons carry the first sheet's BOM line
- * numbers; dimensions are the lengths the first sheet prints.
+ * plugs; a separate lead (a whip) hangs under its end. Where the trunk continues through a breakout
+ * (`Drawing.mainLine`), the cable runs on to the plug at the far end of the line, the breakout's
+ * mold sits on the cable where it falls along the line, and its other legs hang from it as branch
+ * leads, each with its own length. Balloons carry the first sheet's BOM line numbers; dimensions
+ * are the lengths the first sheet prints.
  *
  * It is drawn from the same `Drawing` the first sheet is, so the two never disagree. A part with
  * no profile gets a plain dashed outline captioned "Generic outline", never a blank.
  * Deterministic: no clock, no randomness; coordinates are rounded.
  */
 
-import { breakoutsOf, findConnector, findWire, type CableDesign, type Db } from '@wirehub/model';
+import { breakoutsOf, findConnector, findWire, mainLineOf, type CableDesign, type Db } from '@wirehub/model';
 
 import { PLEX_MONO_STACK, plexWidth } from '../frame/measure.ts';
 import { escapeHtml } from '../text.ts';
@@ -288,6 +291,18 @@ interface Whip {
   balloon?: number;
 }
 
+/** A breakout the main line runs through (`Drawing.mainLine`): its mold on the cable, its branches hanging from it. */
+interface Inline {
+  mold: Part;
+  /** where it sits along the line, 0 at end a to 1 at end b: by the lengths before and after it */
+  at: number;
+  /** which way its branches leave along the cable: away from its trunk */
+  dir: 1 | -1;
+  /** the segments that branch off here */
+  branches: readonly string[];
+  whips: Whip[];
+}
+
 interface End {
   part?: Part;
   /** the trunk ends in a breakout here (`part` is its mold) */
@@ -387,6 +402,13 @@ function layoutAssembly(drawing: Drawing, design: CableDesign, db: Db, size: { w
   };
   const trunk = trunkSegment(design, db);
   const breakouts = breakoutsOf(design);
+  // the main line (the trunk and what it continues on): the sheet's ends are its ends
+  const line = trunk === undefined ? [] : mainLineOf(design, trunk.id);
+  const onLine = new Set(line.map((step) => step.segment));
+  const atLineEnd = (ref: { segment: string; end: 'a' | 'b' }, side: 'a' | 'b'): boolean => {
+    const step = side === 'a' ? line[0] : line[line.length - 1];
+    return step !== undefined && ref.segment === step.segment && ref.end === (side === 'a' ? step.from : step.from === 'a' ? 'b' : 'a');
+  };
   const jacks = new Set([drawing.breakouts.a?.jack?.designator, drawing.breakouts.b?.jack?.designator]);
   // the BOM's LEAD lines, in order, are the runs that are neither the trunk nor its breakout's legs
   const trunkLegs = new Set(breakouts.filter((b) => b.trunk.segment === trunk?.id).flatMap((b) => b.legs.map((l) => l.segment)));
@@ -449,15 +471,35 @@ function layoutAssembly(drawing: Drawing, design: CableDesign, db: Db, size: { w
     return ports.map((port, i) => ({ port, i })).sort((x, y) => at(x.port) - at(y.port) || x.i - y.i).map((x) => x.port);
   };
 
+  // the breakouts the main line runs through, each where it falls along the line's length (evenly
+  // spaced when a segment has no length)
+  const lineSegments = drawing.mainLine?.segments ?? [];
+  const lineKnown = lineSegments.every((seg) => seg.lengthMm !== undefined && seg.lengthMm > 0);
+  const lineTotal = lineSegments.reduce((sum, seg) => sum + (seg.lengthMm ?? 0), 0);
+  const inlines: Inline[] = (drawing.mainLine?.breakouts ?? []).map((b, i, all) => ({
+    mold: moldPart(b.mold),
+    at: lineKnown ? lineSegments.slice(0, b.after + 1).reduce((sum, seg) => sum + (seg.lengthMm ?? 0), 0) / lineTotal : (i + 1) / (all.length + 1),
+    dir: b.trunkSide === 'a' ? 1 : -1,
+    branches: b.branches,
+    whips: [],
+  }));
+  /** the breakout on the main line a lead branches off at, when it does */
+  const branchOf = (segment: string | undefined): Inline | undefined => (segment === undefined ? undefined : inlines.find((inline) => inline.branches.includes(segment)));
+
   const ends: Record<'a' | 'b', End> = { a: { whips: [] }, b: { whips: [] } };
   for (const side of ['a', 'b'] as const) {
     const end = ends[side];
     const face = drawing.faces[side]?.port;
     if (face !== undefined) end.part = plugPart(face);
-    const onSide = drawing.ports.filter((p) => p.side === side && p !== face && !jacks.has(p.designator));
+    const reached = drawing.ports.filter((p) => p.side === side && p !== face && !jacks.has(p.designator));
+    // a plug on a branch off the main line hangs from its breakout, not from this end
+    const stemOf = (port: DrawingPort): string | undefined =>
+      breakouts.find((b) => !onLine.has(b.trunk.segment) && b.legs.some((l) => l.segment === port.leadSegment))?.trunk.segment ?? port.leadSegment;
+    const onSide = inlines.length === 0 ? reached : reached.filter((port) => branchOf(stemOf(port)) === undefined);
+    const branching = inlines.length === 0 ? [] : reached.filter((port) => branchOf(stemOf(port)) !== undefined);
     const breakout = drawing.breakouts[side];
     if (breakout !== undefined) {
-      const model = breakouts.find((b) => trunk !== undefined && b.trunk.segment === trunk.id && b.trunk.end === side);
+      const model = breakouts.find((b) => atLineEnd(b.trunk, side));
       end.part = moldPart(model?.mould);
       const jack = breakout.jack?.designator;
       end.fan = {
@@ -466,17 +508,19 @@ function layoutAssembly(drawing: Drawing, design: CableDesign, db: Db, size: { w
         legs: legOrder(model?.legs, onSide).map((port) => ({ part: plugPart(port), ...(port.leadSegment === undefined ? {} : { segment: port.leadSegment }), ...(port.leadMm === undefined ? {} : { leadMm: port.leadMm }) })),
         ...(jack === undefined ? {} : { jack: { name: jack, ...(bom.get(jack) === undefined ? {} : { balloon: bom.get(jack)!.n }) } }),
       };
-      continue;
     }
-    // a lead's plugs: on their own, or on the legs of a splitter the lead runs into
+    // a lead's plugs: on their own, or on the legs of a splitter the lead runs into (at a breakout
+    // end the plugs are its legs already; only the branches off the main line are leads)
     const splitters = new Map<string, Whip>();
-    for (const port of onSide) {
-      const splitter = breakouts.find((b) => b.trunk.segment !== trunk?.id && b.legs.some((l) => l.segment === port.leadSegment));
+    for (const port of breakout !== undefined ? branching : [...onSide, ...branching]) {
+      const splitter = breakouts.find((b) => !onLine.has(b.trunk.segment) && b.legs.some((l) => l.segment === port.leadSegment));
+      // it hangs from this end, or from the breakout on the main line it branches off at
+      const home = branchOf(splitter === undefined ? port.leadSegment : splitter.trunk.segment)?.whips ?? end.whips;
       const legBalloon = leadRow(port.leadSegment);
       const leg: Leg = { part: plugPart(port), ...(port.leadSegment === undefined ? {} : { segment: port.leadSegment }), ...(port.leadMm === undefined ? {} : { leadMm: port.leadMm }), ...(legBalloon === undefined ? {} : { balloon: legBalloon }) };
       if (splitter === undefined) {
         const { balloon: _b, ...plug } = leg;
-        end.whips.push({ plug: plug.part, ...(leg.segment === undefined ? {} : { segment: leg.segment }), ...(leg.leadMm === undefined ? {} : { leadMm: leg.leadMm }), halfMm: halfMmOf(port.leadSegment), ...(legBalloon === undefined ? {} : { balloon: legBalloon }) });
+        home.push({ plug: plug.part, ...(leg.segment === undefined ? {} : { segment: leg.segment }), ...(leg.leadMm === undefined ? {} : { leadMm: leg.leadMm }), halfMm: halfMmOf(port.leadSegment), ...(legBalloon === undefined ? {} : { balloon: legBalloon }) });
         continue;
       }
       let whip = splitters.get(splitter.id);
@@ -486,7 +530,7 @@ function layoutAssembly(drawing: Drawing, design: CableDesign, db: Db, size: { w
         const stemMm = lengthOf(stem);
         whip = { fan: { mold: moldPart(splitter.mould), legs: [], coax: false }, segment: stem, halfMm: halfMmOf(stem), ...(stemMm === undefined ? {} : { leadMm: stemMm }), ...(stemBalloon === undefined ? {} : { balloon: stemBalloon }) };
         splitters.set(splitter.id, whip);
-        end.whips.push(whip);
+        home.push(whip);
       }
       whip.fan!.legs.push(leg);
     }
@@ -494,7 +538,7 @@ function layoutAssembly(drawing: Drawing, design: CableDesign, db: Db, size: { w
       const legs = breakouts.find((b) => b.id === id)?.legs;
       if (legs === undefined || (drawing.bands ?? 0) < 6) continue;
       const pos = (leg: Leg): number => {
-        const port = onSide.find((p) => p.designator === leg.part.name);
+        const port = reached.find((p) => p.designator === leg.part.name);
         const i = legs.findIndex((l) => l.segment === port?.leadSegment);
         return i === -1 ? legs.length : i;
       };
@@ -570,8 +614,13 @@ function layoutAssembly(drawing: Drawing, design: CableDesign, db: Db, size: { w
     return own + leg;
   };
   const fans = (['a', 'b'] as const).filter((s) => ends[s].fan !== undefined).length;
-  const room = size.width - 2 * margin - (band === undefined ? 240 : 90) - fans * (FAN + 50);
-  let k = Math.min((band?.maxScale ?? 1.5) * PT_PER_MM, room / Math.max(1, reach('a') + reach('b')));
+  // a breakout on the main line: its mold on the cable, and beside it the run and the part of its widest branch
+  const branchRun = band === undefined ? 90 : 60;
+  const branchPart = (whip: Whip): number => width((whip.plug ?? whip.fan!.mold).art) + (whip.fan === undefined ? 0 : Math.max(0, ...whip.fan.legs.map((l) => width(l.part.art))));
+  const inlineFixed = inlines.reduce((sum, inline) => sum + 56 + (inline.whips.length === 0 ? 0 : branchRun + 70 + (inline.whips.some((w) => w.fan !== undefined) ? 48 : 0)), 0);
+  const inlineReach = inlines.reduce((sum, inline) => sum + width(inline.mold.art) + Math.max(0, ...inline.whips.map(branchPart)), 0);
+  const room = size.width - 2 * margin - (band === undefined ? 240 : 90) - fans * (FAN + 50) - inlineFixed;
+  let k = Math.min((band?.maxScale ?? 1.5) * PT_PER_MM, room / Math.max(1, reach('a') + reach('b') + inlineReach));
   const bandOf = band;
   if (band !== undefined) {
     // in the band: the largest scale that keeps it inside, no smaller than the minimum
@@ -581,8 +630,9 @@ function layoutAssembly(drawing: Drawing, design: CableDesign, db: Db, size: { w
     // bands 4: each end's leads under the cable, or over it where the room is (the left of the
     // sheet under the remarks): the arrangement that draws the view largest
     const sides = (['a', 'b'] as const).filter((side) => ends[side].whips.length > 0);
+    // (a breakout on the main line hangs its branches under the cable, so the ends' leads stay there too)
     const variants: ReadonlySet<'a' | 'b'>[] =
-      band.spacing === 4 ? [new Set(), ...sides.map((side) => new Set([side])), ...(sides.length === 2 ? [new Set(sides)] : [])] : [new Set()];
+      band.spacing === 4 && inlines.length === 0 ? [new Set(), ...sides.map((side) => new Set([side])), ...(sides.length === 2 ? [new Set(sides)] : [])] : [new Set()];
     let bestFit: { markup: string; scale: number } | undefined;
     for (const variant of variants) {
       upSides = variant;
@@ -835,9 +885,32 @@ function layoutAssembly(drawing: Drawing, design: CableDesign, db: Db, size: { w
     const xA = exitX('a');
     const xB = exitX('b');
     let twinExit: number | undefined;
+    // the breakouts on the main line, each where it falls between the ends: kept clear of the ends
+    // and of each other, with room on its leg side for the branches that hang from it
+    const placedInline = inlines.map((inline) => {
+      const w = width(inline.mold.art) * k;
+      const note = [inline.mold.note, inline.mold.generic ? 'Generic outline' : undefined].filter((t): t is string => t !== undefined);
+      // its callout stands under it on the trunk side, as wide as its balloons or its words
+      const words = Math.max(inline.mold.balloons.length * (BALLOON * 2 + 4), ...note.map((t) => plexWidth(t, 7.5)));
+      const back = Math.max(w / 2 + 28, words - w / 2 + 12);
+      const fore = w / 2 + (inline.whips.length === 0 ? 28 : branchRun + Math.max(...inline.whips.map(branchPart)) * k + 66);
+      return { inline, w, words, x: xA + (xB - xA) * inline.at, left: inline.dir === 1 ? back : fore, right: inline.dir === 1 ? fore : back };
+    });
+    placedInline.forEach((p, i) => {
+      const prev = placedInline[i - 1];
+      p.x = Math.max(p.x, prev === undefined ? xA + p.left : prev.x + prev.right + p.left);
+    });
+    for (let i = placedInline.length - 1; i >= 0; i -= 1) {
+      const p = placedInline[i]!;
+      const next = placedInline[i + 1];
+      p.x = Math.min(p.x, next === undefined ? xB - p.right : next.x - next.left - p.right);
+    }
+    // the cable: one band from end to end, or a band between each breakout on the main line and the next
+    const stops = [xA, ...placedInline.flatMap((p) => [p.x - p.w / 2, p.x + p.w / 2]), xB];
+    const sections = Array.from({ length: stops.length / 2 }, (_, i) => [stops[i * 2]!, stops[i * 2 + 1]!] as const);
     // today's spacing: the cable's break mark is set once the leads under it are placed, clear of them
     const cableAt = s.art.length;
-    s.art.push(cableBand(xA, xB, axis, cableHalf));
+    for (const [x1, x2] of sections) s.art.push(sections.length === 1 || x2 > x1 ? cableBand(x1, x2, axis, cableHalf) : '');
 
     s.box(xA, xB, axis - cableHalf, axis + cableHalf);
     for (const side of ['a', 'b'] as const) {
@@ -907,24 +980,53 @@ function layoutAssembly(drawing: Drawing, design: CableDesign, db: Db, size: { w
       }
     }
 
+    // a breakout on the main line: its mold on the cable, the cable running on beyond it, its trunk
+    // side towards the end the trunk comes from (turned, never mirrored)
+    /** how far each one rises over the axis: the lengths' lines stand clear over the tallest */
+    let inlineUp = 0;
+    placedInline.forEach((p, i) => {
+      s.group = `inline-${i}`;
+      const art = p.inline.mold.art;
+      const turn = p.inline.dir === -1;
+      const [up, down] = halfOf(art, turn);
+      // centred on its place along the cable
+      const exit = p.x - p.inline.dir * ((art.box[0] + art.box[2]) / 2 - art.exit[0]) * k;
+      s.art.push(profileSvg(p.inline.mold, exit, axis, k, turn, upright));
+      top = Math.min(top, axis - up);
+      inlineUp = Math.max(inlineUp, up);
+      s.box(p.x - p.w / 2, p.x + p.w / 2, axis - up, axis + down);
+    });
+
     // separate leads: under the trunk, from the end's cable exit, pointing inwards; leads of one
-    // length at an end share one dimension, under the last of them
+    // length at an end share one dimension, under the last of them. A branch off a breakout on the
+    // main line hangs the same way from the breakout's leg side, pointing away from its trunk
     let row = band === undefined ? s.maxY + 34 : axis + cableHalf + 10;
-    for (const side of ['a', 'b'] as const) {
-      const at = side === 'a' ? xA : xB;
-      const dir = side === 'a' ? 1 : -1;
-      const whips = ends[side].whips;
+    const hangs: { key: string; side?: 'a' | 'b'; at: number; dir: 1 | -1; whips: Whip[] }[] = [
+      { key: 'a', side: 'a', at: xA, dir: 1, whips: ends.a.whips },
+      { key: 'b', side: 'b', at: xB, dir: -1, whips: ends.b.whips },
+      ...placedInline.map((p, i) => ({ key: `on-${i}`, at: p.x + p.inline.dir * (p.w / 2), dir: p.inline.dir, whips: p.inline.whips })),
+    ];
+    for (const hang of hangs) {
+      const { side, at, dir, whips } = hang;
+      // a part pointing back along the cable is turned half a turn
+      const turned = dir === -1;
       // bands 4: this end's leads may stand over the cable (`vs` -1) where the sheet has room there
-      const vs = upSides.has(side) ? -1 : 1;
+      const vs = side !== undefined && upSides.has(side) ? -1 : 1;
       // a band of its own: each end's leads hang from under the cable in its own half (the checks keep the halves apart)
       if (ownBand) row = axis + vs * (cableHalf + (spaced ? LEAD_DROP : 10));
       const plain = whips.filter((w) => w.plug !== undefined);
       const same = new Set(plain.map((w) => w.leadMm)).size === 1;
       whips.forEach((whip, i) => {
-        s.group = `lead-${side}-${i}`;
+        s.group = `lead-${hang.key}-${i}`;
         const half = Math.max(1.5, whip.halfMm * k);
         const part = whip.plug ?? whip.fan!.mold;
-        const [lu, ld] = halfOf(part.art, side === 'b');
+        const [lu, ld] = halfOf(part.art, turned);
+        if (side === undefined && band !== undefined) {
+          // a branch hangs under whatever an end's leads have drawn where it will be
+          const far = at + dir * (branchRun + branchPart(whip) * k + 66);
+          const [x1, x2] = [Math.min(at, far) - s.air, Math.max(at, far) + s.air];
+          row = Math.max(row, ...s.tops.filter((t) => t.group.startsWith('lead-') && t.group !== s.group && t.x2 > x1 && t.x1 < x2).map((t) => t.y2 + 8));
+        }
         const legsTall = whip.fan === undefined ? 0 : (whip.fan.legs.length - 1) * (Math.max(...whip.fan.legs.map((l) => l.part.art.box[3] - l.part.art.box[1])) * k + 10) / 2;
         // today's spacing: the upper leg's whole plug, and the legs' dimension over it, clear under the cable
         const legHalf = whip.fan === undefined ? 0 : (Math.max(...whip.fan.legs.map((l) => l.part.art.box[3] - l.part.art.box[1])) * k) / 2;
@@ -934,7 +1036,7 @@ function layoutAssembly(drawing: Drawing, design: CableDesign, db: Db, size: { w
         const y = vs === -1 ? row - Math.max(ld + calloutRoom, legsTall + legHalf) : row + (spaced ? Math.max(lu, legsTall + legHalf + legDim) : Math.max(lu, legsTall));
         const before = s.maxY;
         // the lead leaves where the end's art says a whip leaves (an overmold's strain relief), else beside the cable
-        const endArt = ends[side].part?.art;
+        const endArt = side === undefined ? undefined : ends[side].part?.art;
         const exit = endArt?.legs?.[0];
         const start = exit === undefined || endArt === undefined ? at + dir * (4 + i * 3) : at - dir * (exit[0] - endArt.exit[0]) * k + dir * i * 3;
         // under the cable: a lead that leaves beside it in the art runs down past it
@@ -945,7 +1047,8 @@ function layoutAssembly(drawing: Drawing, design: CableDesign, db: Db, size: { w
               ? axis + cableHalf - half
               : Math.max(axis + cableHalf - half, axis - dir * (exit[1] - endArt.exit[1]) * k);
         const base = whip.fan === undefined ? 0.3 : 0.18;
-        const placeAt = (f: number): number => at + dir * Math.max(band === undefined ? 110 : 80, (xB - xA) * f);
+        // (a branch off the main line runs a fixed way along the cable: the room beside its breakout is kept for it)
+        const placeAt = (f: number): number => (side === undefined ? at + dir * branchRun : at + dir * Math.max(band === undefined ? 110 : 80, (xB - xA) * f));
         // today's spacing: the part hangs where what is under the band is lowest (over the pin map,
         // not over a tall face), trying a little further along the cable
         const lowestUnder = (x: number): number => {
@@ -955,11 +1058,11 @@ function layoutAssembly(drawing: Drawing, design: CableDesign, db: Db, size: { w
           if (vs === -1) return -Math.max(-Infinity, ...(band?.obstacles ?? []).filter((o) => o.x2 > x1 && o.x1 < x2).map((o) => o.y));
           return Math.min(Infinity, ...(band?.floors ?? []).filter((fl) => fl.x2 > x1 && fl.x1 < x2).map((fl) => fl.y));
         };
-        const partAt = !spaced
+        const partAt = !spaced || side === undefined
           ? placeAt(base)
           : [base, base + 0.12, base + 0.24].map(placeAt).reduce((best, x) => (lowestUnder(x) > lowestUnder(best) + 1 ? x : best));
         s.art.push(lead(start, from, partAt, y, half, [], k));
-        s.art.push(profileSvg(part, partAt, y, k, side === 'b', upright));
+        s.art.push(profileSvg(part, partAt, y, k, turned, upright));
         // bands 7: a mold placed along the lead, on it, its balloon on the lead's far side from the cable
         const onLead: InlineDrawn[] = [];
         inlineOn(whip.segment, start, from, partAt, y, half * 2, onLead);
@@ -974,7 +1077,7 @@ function layoutAssembly(drawing: Drawing, design: CableDesign, db: Db, size: { w
         // `below`: the far edge of what this lead draws (under it, or over it when it stands over the cable)
         let below = vs === -1 ? y - Math.max(lu, half) : y + Math.max(ld, half);
         if (whip.leadMm !== undefined && (whip.fan !== undefined || !same || plain.indexOf(whip) === plain.length - 1)) {
-          const [x1, x2] = side === 'a' ? [start, partAt] : [partAt, start];
+          const [x1, x2] = dir === 1 ? [start, partAt] : [partAt, start];
           if (vs === -1) {
             // over the plug, its words over the line
             const dimY = below - 16;
@@ -1027,20 +1130,52 @@ function layoutAssembly(drawing: Drawing, design: CableDesign, db: Db, size: { w
       });
     }
 
+    // each breakout on the main line: its callout (the mold's balloon and number) under it on its
+    // trunk side, where its own branches do not hang, and under whatever an end's leads drew there
+    placedInline.forEach((p, i) => {
+      s.group = `inline-${i}`;
+      const mold = p.inline.mold;
+      const down = halfOf(mold.art, p.inline.dir === -1)[1];
+      const edge = p.x + p.inline.dir * (p.w / 2 - 2);
+      const cx = edge - p.inline.dir * (p.words / 2);
+      const [x1, x2] = [cx - p.words / 2 - s.air, cx + p.words / 2 + s.air];
+      const under = s.tops.filter((t) => t.group.startsWith('lead-') && t.x2 > x1 && t.x1 < x2 && t.y2 > axis).map((t) => t.y2 + BALLOON + s.air);
+      callout(mold, cx, Math.max(axis + Math.max(down, cableHalf) + GAP, ...under), axis + down, [], p.x - p.inline.dir * (p.w / 4));
+    });
+
     // today's spacing: the break mark where no lead or part hangs close under the cable
     if (spaced) {
       const near = s.tops.filter((t) => t.group.startsWith('lead-') && t.y < axis + cableHalf + 60);
       const clear = (x: number): boolean => near.every((t) => x + 14 < t.x1 || x - 14 > t.x2);
-      const at = [0.5, 0.42, 0.58, 0.34, 0.66, 0.26, 0.74, 0.82, 0.9, 0.18, 0.1].map((f) => xA + (xB - xA) * f).find(clear);
-      if (at !== undefined) s.art[cableAt] = cableBand(xA, xB, axis, cableHalf, at);
+      sections.forEach(([x1, x2], i) => {
+        const at = [0.5, 0.42, 0.58, 0.34, 0.66, 0.26, 0.74, 0.82, 0.9, 0.18, 0.1].map((f) => x1 + (x2 - x1) * f).find(clear);
+        if (at !== undefined && (sections.length === 1 || x2 > x1)) s.art[cableAt + i] = cableBand(x1, x2, axis, cableHalf, at);
+      });
     }
 
     // the trunk's length over it (the first sheet's words), and the cable's balloon under it
     // leads standing over the cable: the length goes under it instead
     const dimUnder = upSides.size > 0 && band !== undefined;
-    const dimY = band === undefined ? top - 12 : dimUnder ? axis + cableHalf + 8 + lengths.length * 11 + 4 : axis - cableHalf - 12;
     // bands 4, two hoods alike: the length runs to the far hood's exit, under its body
     const dimRight = twinExit === undefined ? xB : twinExit - BEND * 0.5;
+    // a main line through breakouts: each stretch of it has its own length, on a line over the
+    // cable from one breakout to the next, clear over the molds; the whole length stands over that.
+    // With length variants the trunk's stretch is the one that varies, so it is left to the variants
+    const stretchY = band === undefined ? top - 12 : Math.min(axis - cableHalf - 12, axis - inlineUp - 12);
+    const varies = drawing.lengths.length !== 1 || drawing.lengths[0]!.suffix !== '' || !lineKnown || drawing.lengths[0]!.mm !== Math.round(lineTotal);
+    const marks = [xA, ...placedInline.map((p) => p.x), dimRight];
+    const stretches = placedInline.length === 0 ? [] : lineSegments.flatMap((seg, i) => (seg.lengthMm === undefined || (varies && seg.segment === trunk?.id) || marks[i + 1] === undefined ? [] : [{ x1: marks[i]!, x2: marks[i + 1]!, mm: seg.lengthMm, i }]));
+    for (const st of stretches) {
+      // the line's ends stand on the cable at an end of it, on the mold at a breakout
+      const foot = (j: number): number => (j === 0 || j === marks.length - 1 ? axis - cableHalf - 3 : axis - halfOf(placedInline[j - 1]!.inline.mold.art, placedInline[j - 1]!.inline.dir === -1)[0] - 3);
+      const label = `${st.mm} MM`;
+      s.art.push(dimension(st.x1, st.x2, stretchY, [label], foot(st.i), foot(st.i + 1)));
+      s.group = 'dims';
+      const w = plexWidth(label, 9.5, 'mono');
+      s.box(st.x1 + 8, st.x2 - 8, stretchY - 4, stretchY);
+      s.box((st.x1 + st.x2) / 2 - w / 2, (st.x1 + st.x2) / 2 + w / 2, stretchY - 15, stretchY - 4);
+    }
+    const dimY = stretches.length > 0 ? stretchY - 22 : placedInline.length > 0 ? stretchY : band === undefined ? top - 12 : dimUnder ? axis + cableHalf + 8 + lengths.length * 11 + 4 : axis - cableHalf - 12;
     if (lengths.length > 0) {
       const textW = Math.max(...lengths.map((l) => plexWidth(l, 9.5, 'mono')));
       // the words over the middle, moved clear of a part that rises over the cable at either end (a SCART hood)

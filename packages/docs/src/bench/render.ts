@@ -11,7 +11,7 @@
 import { spell } from '@wirehub/model';
 import { deriveLabels, labelsHtml } from '../exports/labels.ts';
 import { resolveTestParameters, type TestParameters } from '../exports/test-params.ts';
-import { findWire, placedDesign, stockScreens, resolveTerminal, terminalKey, validateDesign, type CableDesign, type Db, endName } from '@wirehub/model';
+import { breakoutsOf, findWire, mainLineOf, placedDesign, stockScreens, resolveTerminal, terminalKey, validateDesign, type CableDesign, type Db, endName } from '@wirehub/model';
 import { catalogDepictions, type DepictionSource } from '@wirehub/layout';
 
 import { deriveDrawing, type DrawingFace } from '../drawing/model.ts';
@@ -25,7 +25,7 @@ import { lengthFromMm } from '../units.ts';
 import { conductorPaint } from '@wirehub/render-svg';
 import { boardFigure, breakoutFigure, faceFigure, landingWords, stripFigure, type FaceSource } from './figures.ts';
 import { footHtml, headerFrameCss, headerHtml, type SheetHeader } from './header.ts';
-import { deriveBench, type Bench, type BenchEnd, type Landing, type SegmentEnd, type Termination } from './model.ts';
+import { branchName, deriveBench, type Bench, type BenchEnd, type Landing, type SegmentEnd, type Termination } from './model.ts';
 import { breakoutSection } from './breakouts.ts';
 import { assemblySteps, endSteps, prepSteps, qaSteps, solderStep, shellSets, type Step } from './standard-work.ts';
 import { BENCH_STYLESHEET } from './styles.ts';
@@ -225,13 +225,17 @@ function endPage(
   drawing: ReturnType<typeof deriveDrawing>,
   trunkId: string | undefined,
   other?: BenchEnd,
+  group: { title?: string; lead?: string; breakouts?: (breakout: string) => boolean; branch?: boolean } = {},
 ): string {
   const side = end.side;
   // the source end's parts sit left of the cable, the destination's right of it
   const cableSide = side === 'a' ? 'right' : 'left';
-  const title = side === 'a' ? 'Source end' : 'Destination end';
+  const title = group.title ?? (side === 'a' ? 'Source end' : 'Destination end');
   const main = end.terminations[0];
-  const parts: string[] = [stage(n, title, main === undefined ? undefined : `${main.label}${main.partNumber === undefined ? '' : ` · ${main.partNumber}`}`)];
+  const named = main === undefined ? undefined : `${main.label}${main.partNumber === undefined ? '' : ` · ${main.partNumber}`}`;
+  // a branch's page says where it leaves the main line before it names its part
+  const sub = group.lead === undefined ? named : [group.lead, ...(named === undefined ? [] : [named])].join(' · ');
+  const parts: string[] = [stage(n, title, sub)];
 
   // strip, then the board's own notes
   // the trunk's strip on the left; a whip's or lead's ends on the right, under the board notes
@@ -252,7 +256,7 @@ function endPage(
 
   const listed: Landing[] = [];
   // a trunk end that splits into single-signal plugs: the breakout drawing
-  const breakout = drawing.breakouts[side];
+  const breakout = group.branch === true ? undefined : drawing.breakouts[side];
   const jackPort = breakout?.jack?.designator === undefined ? undefined : drawing.ports.find((p) => p.designator === breakout.jack?.designator);
   const inBreakout = new Set([...(breakout?.plugs ?? []).map((p) => p.port.instance), ...(jackPort === undefined ? [] : [jackPort.instance])]);
   if (breakout !== undefined && inBreakout.size > 0) {
@@ -269,7 +273,7 @@ function endPage(
     );
   }
   // what becomes of every conductor in the mold on this end
-  const molds = breakoutSection(design, db, side);
+  const molds = breakoutSection(design, db, group.branch === true ? undefined : side, group.breakouts);
   if (molds !== '') parts.push(molds);
   for (const [index, term] of end.terminations.entries()) {
     if (inBreakout.has(term.instance)) continue;
@@ -347,9 +351,15 @@ function suppliedHtml(s: SuppliedEnd): string {
 function assemblyPage(n: number, bench: Bench, design: CableDesign, db: Db, supplied: readonly SuppliedEnd[]): string {
   const trunk = trunkSegment(design, db);
   const wire = trunk === undefined ? undefined : findWire(db, trunk.def);
-  const cols = bench.ends.map((end) => {
-    const bought = supplied.find((s) => s.side === end.side);
-    if (bought !== undefined) return `<div>${block(end.side === 'a' ? 'Source end' : 'Destination end', suppliedHtml(bought))}</div>`;
+  // the ends, with each branch between them where the main line reaches it
+  const branchIds = (bench.branches ?? []).map((branch) => branch.breakout);
+  const groups: { end: BenchEnd; title: string; branch: boolean }[] = bench.ends.flatMap((end) => [
+    { end, title: end.side === 'a' ? 'Source end' : 'Destination end', branch: false },
+    ...(end.side === 'a' ? (bench.branches ?? []).map((branch) => ({ end: branch as BenchEnd, title: branchName(branch.breakout, branchIds), branch: true })) : []),
+  ]);
+  const cols = groups.map(({ end, title, branch }) => {
+    const bought = branch ? undefined : supplied.find((s) => s.side === end.side);
+    if (bought !== undefined) return `<div>${block(title, suppliedHtml(bought))}</div>`;
     const instances = new Set(end.terminations.flatMap((t) => [t.instance, ...t.mounted.map((m) => m.instance)]));
     const sets = shellSets(design, db, instances);
     const setHtml = sets
@@ -364,7 +374,7 @@ function assemblyPage(n: number, bench: Bench, design: CableDesign, db: Db, supp
       )
       .join('');
     const steps = assemblySteps(design, db, end, sets, wire);
-    return `<div>${block(end.side === 'a' ? 'Source end' : 'Destination end', `${setHtml}${stepsHtml(steps)}`)}</div>`;
+    return `<div>${block(title, `${setHtml}${stepsHtml(steps)}`)}</div>`;
   });
   const labels = block('Wire labels', labelsHtml(deriveLabels(design, db)));
   return `${stage(n, 'Assembly', 'shells, hardware, strain relief')}<div class="cs-cols">${cols.join('')}</div>${labels}`;
@@ -545,9 +555,17 @@ export function benchSheetBody(design: CableDesign, db: Db, options: BenchSheetO
   const supplied = suppliedEnds(design, db);
   const covered = new Set(supplied.flatMap((s) => [...s.covers]));
 
+  // the main line: one cable from its first free end to its last, through the breakouts that continue the trunk
+  const line = trunkId === undefined ? [] : mainLineOf(design, trunkId);
+  const trunkDef = design.instances.segments.find((segment) => segment.id === trunkId)?.def;
+  // a piece of the main line past a breakout is the trunk's own stock, cut and prepared with it
+  const withTrunk = new Set(line.map((step) => step.segment).filter((id) => id !== trunkId && design.instances.segments.find((segment) => segment.id === id)?.def === trunkDef));
+  const branches = bench.branches ?? [];
+  const branchIds = branches.map((branch) => branch.breakout);
+
   const pages: { title: string; html: string }[] = [];
   const prep = design.instances.segments
-    .filter((segment) => segment.id === trunkId || !covered.has(segment.id))
+    .filter((segment) => (segment.id === trunkId || !covered.has(segment.id)) && !withTrunk.has(segment.id))
     .map((segment) => {
       const wire = findWire(db, segment.def);
       if (wire === undefined) return '';
@@ -570,16 +588,33 @@ export function benchSheetBody(design: CableDesign, db: Db, options: BenchSheetO
           .map((e) => `<li><span class="cs-tag">${escapeHtml(e.code)}</span> <span>${escapeHtml(e.message)}</span></li>`)
           .join('')}</ul></div>`;
   pages.push({ title: 'Kit & cut', html: `${validation}${stage(1, 'Kit & cut')}${kit}` });
-  for (const end of bench.ends) {
-    if (end.terminations.length === 0) continue;
+  // each end page shows the main line's own end as the trunk; a breakout with a page of its own is listed there, not at an end
+  const lineEnd = { a: line[0]?.segment ?? trunkId, b: line[line.length - 1]?.segment ?? trunkId };
+  const atEnds = branchIds.length === 0 ? {} : { breakouts: (breakout: string): boolean => !branchIds.includes(breakout) };
+  const endPages = (end: BenchEnd): void => {
+    if (end.terminations.length === 0) return;
     const bought = supplied.find((s) => s.side === end.side);
     if (bought !== undefined) {
       const title = end.side === 'a' ? 'Source end' : 'Destination end';
       pages.push({ title, html: `${stage(pages.length + 1, title, 'supplied terminated by the contract manufacturer')}${suppliedHtml(bought)}` });
-      continue;
+      return;
     }
     const other = bench.ends.find((e) => e.side !== end.side);
-    pages.push({ title: end.side === 'a' ? 'Source end' : 'Destination end', html: endPage(pages.length + 1, end, design, db, source, drawing, trunkId, other) });
+    pages.push({ title: end.side === 'a' ? 'Source end' : 'Destination end', html: endPage(pages.length + 1, end, design, db, source, drawing, lineEnd[end.side], other, atEnds) });
+  };
+  for (const end of bench.ends) {
+    endPages(end);
+    // the branches come where the main line reaches them: after its source end, before its destination
+    if (end.side !== 'a') continue;
+    for (const branch of branches) {
+      const title = branchName(branch.breakout, branchIds);
+      const breakout = breakoutsOf(design).find((b) => b.id === branch.breakout);
+      const lead = `${branch.breakout}${breakout?.role === undefined ? '' : ` ${breakout.role}`}`;
+      pages.push({
+        title,
+        html: endPage(pages.length + 1, branch, design, db, source, drawing, breakout?.trunk.segment, undefined, { title, lead, branch: true, breakouts: (id) => id === branch.breakout }),
+      });
+    }
   }
   pages.push({ title: 'Assembly', html: assemblyPage(pages.length + 1, bench, design, db, supplied) });
   pages.push({ title: 'Test', html: testPage(pages.length + 1, spec, db) });
