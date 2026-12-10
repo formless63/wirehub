@@ -23,13 +23,13 @@ import { SHEET_STYLESHEET } from '../styles.ts';
 import { compareStrings, escapeHtml } from '../text.ts';
 import { lengthFromMm } from '../units.ts';
 import { conductorPaint } from '@wirehub/render-svg';
-import { boardFigure, breakoutFigure, faceFigure, landingWords, stripFigure, type FaceSource } from './figures.ts';
+import { boardFigure, breakoutFigure, faceFigure, landingWords, layoutFigure, stripFigure, type FaceSource } from './figures.ts';
 import { footHtml, headerFrameCss, headerHtml, type SheetHeader } from './header.ts';
 import { deriveBench, type Bench, type BenchEnd, type Landing, type SegmentEnd, type Termination } from './model.ts';
 import { breakoutSection } from './breakouts.ts';
 import { assemblySteps, endSteps, prepSteps, qaSteps, solderStep, shellSets, type Step } from './standard-work.ts';
 import { BENCH_STYLESHEET } from './styles.ts';
-import { crimpTableHtml, toolsHtml } from './crimp.ts';
+import { crimpTableHtml, isCrimpHousing, toolsHtml } from './crimp.ts';
 import { trunkSegment } from '../drawing/model.ts';
 import { suppliedEnds, type SuppliedEnd } from '../supplied.ts';
 import { cutWithRuns, runSegmentIds, runsOfTrunk } from '../runs.ts';
@@ -193,11 +193,18 @@ function landingList(landings: readonly Landing[], narrow = false): string {
     .join('')}</ul>`;
 }
 
-/** The drawing-sheet face (or side-view plug) for a connector instance, when there is one. */
-function faceFor(drawing: ReturnType<typeof deriveDrawing>, instance: string): FaceSource | undefined {
+/**
+ * The drawing-sheet face (or side-view plug) for a connector instance, when there is one. The
+ * caption is the face's own `subtitle` when its art sets one; else a crimp housing (`crimp`) is
+ * seen from its wire side and anything else from its solder side.
+ */
+function faceFor(drawing: ReturnType<typeof deriveDrawing>, instance: string, crimp = false): FaceSource | undefined {
   const faces: DrawingFace[] = [drawing.faces.a, drawing.faces.b].filter((f): f is DrawingFace => f !== undefined);
   const face = faces.find((f) => f.port.instance === instance && f.port.prefix === undefined);
-  if (face !== undefined) return { art: face.face, pins: face.pins, traced: face.traced, bridges: face.bridges, caption: face.face.subtitle ?? 'Solder side' };
+  if (face !== undefined) {
+    const caption = face.face.subtitle ?? (crimp ? 'Wire side' : 'Solder side');
+    return { art: face.face, pins: face.pins, traced: face.traced, bridges: face.bridges, caption, ...(crimp ? { rows: true } : {}) };
+  }
   // a side-view plug (an RCA on a whip) has no face to land on: its landings are listed
   return undefined;
 }
@@ -278,7 +285,7 @@ function endPage(
         ? boardFigure(term, source, cableSide)
         : (() => {
             // a pin or two straight onto a connector another part carries is listed, not drawn
-            const face = index > 0 && term.landings.length < 3 ? undefined : faceFor(drawing, term.instance);
+            const face = index > 0 && term.landings.length < 3 ? undefined : faceFor(drawing, term.instance, isCrimpHousing(db, term.def));
             return face === undefined ? undefined : faceFigure(term, face, cableSide, index === 0 ? 70 : end.terminations.some((t) => t.mounted.some((m) => m.instance === term.instance)) ? 24 : 38);
           })();
     if (figure === undefined && term.kind !== 'pcba' && index > 0) {
@@ -569,7 +576,15 @@ export function benchSheetBody(design: CableDesign, db: Db, options: BenchSheetO
       : `<div class="cs-callout"><strong>Validation: ${errors.length} error${errors.length === 1 ? '' : 's'} — not fit to build from.</strong><ul class="cs-notes">${errors
           .map((e) => `<li><span class="cs-tag">${escapeHtml(e.code)}</span> <span>${escapeHtml(e.message)}</span></li>`)
           .join('')}</ul></div>`;
-  pages.push({ title: 'Kit & cut', html: `${validation}${stage(1, 'Kit & cut')}${kit}` });
+  // the part being made, before any of it: the drawing sheet's assembly illustration
+  const layout = layoutFigure(drawing, design, db);
+  const layoutHtml =
+    layout === undefined
+      ? ''
+      : `<div class="cs-figwrap" data-layout><div class="cs-figwrap__cap">Layout <span class="cs-meta">parts to scale; cable length not to scale</span></div>${layout.svg}${
+          layout.ports.length === 0 ? '' : `<p class="cs-legend">${escapeHtml(layout.ports.map((p) => `${p.designator} = ${p.instance}`).join(' · '))}</p>`
+        }</div>`;
+  pages.push({ title: 'Kit & cut', html: `${validation}${layoutHtml}${stage(1, 'Kit & cut')}${kit}` });
   for (const end of bench.ends) {
     if (end.terminations.length === 0) continue;
     const bought = supplied.find((s) => s.side === end.side);

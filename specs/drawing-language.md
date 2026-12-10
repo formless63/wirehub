@@ -355,3 +355,16 @@ A module reaches the hook through its `bench` contribution (`docs/modules.md`): 
 `@wirehub/model` `bench-types.ts`) that match on connector, family, wire or stock family and
 carry steps with text, images, tools and checks. The bench types are hoisted into the model so
 `@wirehub/modules` can name them.
+
+**Figures.** The sheet opens with a layout figure: the drawing sheet's assembly illustration
+(`specs/assembly-art.md`) at the page's width and only as tall as what it draws, without the
+BOM balloons, and with a line naming the instance behind each designator (`P1 = j1`). It is
+left out where the drawing has no cable to draw.
+
+A connector's landing figure is captioned with its face's `subtitle` when the art sets one;
+else `Wire side` for a crimp housing (`construction: crimp`, its own or its body's) and
+`Solder side` for anything else. A crimp housing's landings are numbered in cavity order, and
+each row's leaders leave the face on that row's own side: the upper of two rows over the face,
+the lower row (or an only row) under it, the cavity farthest from the labels on the outermost
+lane, so no leader crosses another or runs over another cavity. A soldered connector keeps the
+soldering order and the direct leaders, and so does a face with more than two rows.

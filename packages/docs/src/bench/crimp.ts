@@ -7,9 +7,18 @@
  * the BOM counts.
  */
 
-import { cavityRows, designTools, type CableDesign, type CavityRow, type Db, type MechanicalDefinition } from '@wirehub/model';
+import { cavityRows, connectorConstruction, designTools, findConnector, type CableDesign, type CavityRow, type Db, type MechanicalDefinition } from '@wirehub/model';
 
 import { escapeHtml } from '../text.ts';
+
+/**
+ * Whether a connector definition is a crimp housing: its construction (its own, else its body's)
+ * is `crimp`. Its cavities are loaded one by one, in no soldering order, from the wire side.
+ */
+export function isCrimpHousing(db: Db, def: string): boolean {
+  const connector = findConnector(db, def);
+  return connector !== undefined && connectorConstruction(connector, db.bodies) === 'crimp';
+}
 
 /** a measurement as printed: at most three decimals, no trailing zeros */
 const num = (n: number, _places?: number): string => String(Math.round(n * 1000) / 1000);
