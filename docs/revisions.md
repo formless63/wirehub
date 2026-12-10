@@ -143,6 +143,27 @@ before releases were recorded are `Rev <rev>` and keep counting as they did (rel
 approvals off). A drawing's own revision (a vendor sheet's) is its own: saving a version never
 changes it. A library record's revisions (above) are labelled by the same scheme.
 
+## Design versions: drawing art
+
+A saved design version keeps the drawing art its parts drew with: the traced faces, plugs,
+side-view profiles and wire cutaways the library held when it was saved
+(`definitions.drawingArt`, `specs/design-versions.md` section 3). Its drawing, build sheet and
+other documents draw that art, never today's, so a revision prints the same after a face is
+retraced or its art is removed. A part that had no art when the version was saved keeps its
+generic outline, and its CHECK line, in that revision.
+
+The art is frozen with the version rather than read from the library when a sheet is printed.
+Reading today's art would have been the smaller change, but a tracing added later would then
+alter sheets that were already saved or released.
+
+A version saved before art was kept has nothing frozen, so it draws today's art (it used to
+draw none, and printed "no traced face yet" for parts that had one). While such a version is
+not released its renders are stored under a key of their own, so a sheet stored without the
+art is drawn again. A released one keeps its key, and with it the render it was released with.
+
+Not frozen: tape label templates, a module's own art, and the art of parts that come from a
+design placed as a sub-assembly. Those are read as they are today.
+
 ## Revisions from outside: `revisionSources`
 
 A module may answer for revisions the hub does not keep (`docs/modules.md`, module API 1.2):

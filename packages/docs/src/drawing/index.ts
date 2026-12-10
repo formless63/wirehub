@@ -30,6 +30,7 @@ export type {
 export { drawingSheetsSvg, drawingToSvg, faceArtMarkup, renderDrawingSheet, textWidth, SHEET_HEIGHT, SHEET_WIDTH } from './render.ts';
 export type { DrawingSheetOptions, DrawingSvgOptions } from './render.ts';
 export { faceEdgeTop, faceEdgeX, faceFor, flattenPath, genericFace, materialFromLabel, plugFor, tracedFaceIds, tracedPlugIds } from './faces.ts';
+export { usedDrawingArt } from './used-art.ts';
 export type { FaceArt, FaceArtPath, FacePin, FaceSource, PlugGeometry } from './faces.ts';
 export { drawnFace } from './drawn-faces.ts';
 export { cutawayFor, drawCutaway, hasCutawayArt, type CutawayOptions } from './cutaway.ts';

@@ -20,7 +20,7 @@ A version is one file (`wirehub/design-version@3`):
 | `savedAt`, `savedBy`, `note` | when, by whom, and the release note (required) |
 | `basedOnRev` | the revision the working copy descended from when this was saved |
 | `design` | the `CableDesign`, deep-copied |
-| `definitions` | `FrozenDefinitions`: the connectors, bodies, interfaces, wire stocks, components, boards and mechanical parts the design references, each a deep copy, plus the signal-tag rows for those ids |
+| `definitions` | `FrozenDefinitions`: the connectors, bodies, interfaces, wire stocks, components, boards and mechanical parts the design references, each a deep copy, plus the signal-tag rows for those ids and the drawing art those parts drew with (section 3) |
 | `depictions` | per definition id, its artwork files as `name -> sha256:<hex>` (section 3) |
 | `unlocked` | present only while an unlock is open: `{ at, by, reason }` |
 | `approval` | the latest approval step (section 6); absent means draft |
@@ -93,6 +93,17 @@ the shape the depiction modules use; a definition whose copy cannot be read back
 `artworkChanged`: which definitions' artwork differs today from the copy the revision keeps.
 The revision still draws its own copy; the list only says the Library has moved on.
 
+Drawing art is part of the snapshot too. The library holds traced faces, plugs, side-view
+profiles and wire cutaways by key (`Db.drawingArt`, `specs/assembly-art.md`). At save time the
+host reads the library's art under every key the sheets look up for the design's parts
+(`usedDrawingArt`, `@wirehub/docs`) and the version keeps it as `definitions.drawingArt`
+(`FrozenDrawingArt`): the entry where there was one, `null` where there was none. `versionDb`
+puts those entries over today's art, so the revision draws what it drew when it was saved: a
+face retraced or removed later does not change it, and a key that had no art keeps having
+none. Keys the version did not freeze (the parts of a design it places as a sub-assembly) and
+tape label templates read today's art. A version saved before art was kept has no
+`drawingArt` and draws today's throughout.
+
 ## 4. Locking
 
 A saved version is **locked**: it is never overwritten except by a recorded unlock, edit and
@@ -105,8 +116,8 @@ re-lock, and a **released** one never is: changing it means a new version.
    ("unlock it with a reason first"); a design of another id answers `400`. The edited design
    must validate against the version's definitions plus the live library, or `422`.
 3. `editVersion` re-freezes: definitions the version already had stay frozen, a part new to it
-   is frozen from the live library, artwork already kept stays the version's own and a new
-   part's artwork is copied as it is today. The change is written to history as an `edit`
+   is frozen from the live library, artwork and drawing art already kept stay the version's own
+   and a new part's are taken as they are today. The change is written to history as an `edit`
    line carrying `diffLines`, under the unlock's reason. The version is locked again.
 4. `POST .../:rev/lock` re-locks without an edit and records a `relock` line.
 

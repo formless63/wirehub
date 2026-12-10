@@ -210,6 +210,18 @@ export async function legacyAssemblySheet(deps: DocumentDeps, id: string, file: 
 }
 
 /**
+ * Whether a saved revision that froze no drawing art (it was saved before versions kept it) draws
+ * today's library art under a render key of its own. One that is released does not: its stored
+ * render stays as released, under the key it has.
+ */
+export async function libraryArtKey(deps: DocumentDeps, id: string, file: DesignVersionFile): Promise<boolean> {
+  if (file.definitions.drawingArt !== undefined) return false;
+  const releases = await designReleases(deps, deps.versions, id);
+  const self = releases.summaries.find((s) => s.rev === file.rev);
+  return self === undefined || !isReleased(self, releases.approvalsOn);
+}
+
+/**
  * The sheet rules a saved revision was released under, when they are not today's (`bands-8`):
  * `before-bands` (its release carries no `layout`), `bands-1` (`layout: 'bands'`, the first three
  * bands), `bands-2` (the spaced bands with the cutaway), `bands-3` (no cutaway, one hood turned) or
@@ -233,7 +245,7 @@ export async function labelOf(deps: DocumentDeps, id: string, rev: number): Prom
   return { label, short: label.replace(/^Rev\s+/, '') };
 }
 
-/** A saved revision as the sheets render it: its own design, frozen definitions and frozen drawing details (today's for a version saved before those were frozen). */
+/** A saved revision as the sheets render it: its own design, frozen definitions, frozen drawing art and frozen drawing details (today's for a version saved before those were frozen). */
 export async function loadRevision(deps: DocumentDeps, id: string, number: number, known?: DesignVersionFile): Promise<Loaded | ApiResponse> {
   const file = known ?? (await deps.versions?.read(id, number));
   if (file === undefined) return fail(404, `'${id}' has no saved Rev ${number}.`, 'GET /api/designs/:id/versions lists the revisions.');
@@ -463,6 +475,8 @@ export interface RenderContext {
   assembly?: 'sheet';
   /** `bands`: its drawing is the three-band sheet (every revision but one released before that, whose keys stay the same) */
   layout?: 'bands' | 'bands-2' | 'bands-3' | 'bands-4' | 'bands-5' | 'bands-6' | 'bands-7' | 'bands-8';
+  /** `library`: it froze no drawing art and is not released, so it draws today's library art (`libraryArtKey`) */
+  art?: 'library';
   inputs: {
     drawing: string;
     branding: string;
@@ -502,6 +516,7 @@ export async function renderContextOf(deps: DocumentDeps, id: string, file: Desi
       const rules = await releasedBandsRules(deps, id, file);
       return rules === 'before-bands' ? {} : { layout: rules === 'bands-1' ? ('bands' as const) : rules === undefined ? ('bands-8' as const) : rules };
     })()),
+    ...((await libraryArtKey(deps, id, file)) ? { art: 'library' as const } : {}),
     ...(await (async () => {
       const own = (file.drawing === undefined ? sidecar?.meta.revision : (file.drawing.meta as DrawingMeta).revision)?.trim();
       return own === undefined || own === '' || (await legacyRevCell(deps, id, file)) ? {} : { titleRev: own };
@@ -546,6 +561,8 @@ export function renderKeyOf(context: RenderContext, name: string): string {
     ...(context.assembly === undefined ? {} : { assembly: context.assembly }),
     // the three-band drawing and grouped BOM lines: a key of its own (keys of revisions released before stay the same)
     ...(context.layout === undefined ? {} : { layout: context.layout }),
+    // an unreleased revision that froze no drawing art draws the library's: a key of its own, so a render stored without that art is redone (other keys stay the same)
+    ...(context.art === undefined ? {} : { art: context.art }),
   })));
 }
 

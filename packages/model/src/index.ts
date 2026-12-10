@@ -391,6 +391,8 @@ export {
   devicePinAt,
   versionArtwork,
   versionDb,
+  versionDrawingArt,
+  FROZEN_ART_SECTIONS,
   versionSummary,
 } from './versions.ts';
 export type {
@@ -405,6 +407,7 @@ export type {
   EffectiveInputKind,
   EffectiveInputs,
   FrozenDefinitions,
+  FrozenDrawingArt,
   InstanceChange,
   NewVersionInput,
   VersionContent,

@@ -7,10 +7,10 @@ import { fileURLToPath } from 'node:url';
 
 import { listDesignIds, loadDb, loadDesign } from '@wirehub/catalog';
 import { depictionsFromRoot } from '@wirehub/layout';
-import { findConnector, findWire } from '@wirehub/model';
+import { findConnector, findWire, versionDrawingArt } from '@wirehub/model';
 import { describe, expect, it } from 'vitest';
 
-import { cutawayFor, faceFor, registerDrawingArt, renderDrawingSheet, type FaceArt } from '../src/index.ts';
+import { cutawayFor, faceFor, registerDrawingArt, renderDrawingSheet, usedDrawingArt, type DrawingArt, type FaceArt, type ProfileArt } from '../src/index.ts';
 
 const db = loadDb();
 const art = depictionsFromRoot(fileURLToPath(new URL('../../catalog/depictions', import.meta.url)));
@@ -54,6 +54,49 @@ describe('registered drawing art', () => {
     const { drawingArtProblems } = await import('../src/drawing/assets.ts');
     expect(drawingArtProblems({ faces: { x: { width: 1 } } })).toHaveLength(1);
     expect(drawingArtProblems({ faces: { x: stub } })).toEqual([]);
+  });
+});
+
+describe('the drawing art a saved version keeps', () => {
+  const design = loadDesign('de9-crossover');
+  const hood: ProfileArt = {
+    label: 'test hood',
+    units: 'mm',
+    view: 'side',
+    views: { side: { box: [0, -8, 30, 8], fills: [{ d: 'M0 -8L30 -8L30 8L0 8Z' }], edges: 'M0 -8L30 -8L30 8L0 8ZM11 -3L19 -3L19 3L11 3Z', exit: [0, 0], mating: [30, 0] } },
+    src: 'synthetic example',
+  };
+  // the socket has no face of its own: it draws its mate's, mirrored; the hood is drawn over this connector only
+  const library = { faces: { 'de9-male': stub, 'unused-part': stub }, profiles: { 'de9-backshell.de9-female': hood, 'unused-part': hood } };
+
+  it('lists every key the sheets read for the design, with the entry or none', () => {
+    const used = usedDrawingArt(design, { ...db, drawingArt: library });
+    expect(used.faces).toEqual({ 'de9-female': null, 'de9-male': stub });
+    expect(used.plugs).toEqual({ 'de9-female': null, 'de9-female-ra': null });
+    expect(used.profiles).toMatchObject({ 'de9-backshell': null, 'de9-backshell.de9-female': hood, 'de9-female': null });
+    expect(Object.keys(used.profiles ?? {})).not.toContain('unused-part');
+    expect(used.cutaways).toEqual({ 'shielded-2pair-24awg': null });
+    // a library with no art keeps the keys, so art traced later stays out of the version
+    expect(usedDrawingArt(design, db).faces).toEqual({ 'de9-female': null, 'de9-male': null });
+  });
+
+  it('draws the sheet exactly as the whole library does', () => {
+    const draw = (art: DrawingArt | undefined): string => {
+      const off = art === undefined ? () => {} : registerDrawingArt(art);
+      try {
+        return renderDrawingSheet(design, db);
+      } finally {
+        off();
+      }
+    };
+    const whole = draw(library as DrawingArt);
+    expect(whole).not.toBe(draw(undefined));
+    const kept = versionDrawingArt(usedDrawingArt(design, { ...db, drawingArt: library }), undefined);
+    expect(draw(kept as DrawingArt)).toBe(whole);
+    // art that reaches the library afterwards does not reach the version
+    const later = { faces: { 'de9-female': { ...stub, material: 'Traced later' } }, profiles: { 'de9-backshell': hood } };
+    expect(draw(versionDrawingArt(usedDrawingArt(design, { ...db, drawingArt: library }), later) as DrawingArt)).toBe(whole);
+    expect(draw(later as DrawingArt)).not.toBe(whole);
   });
 });
 

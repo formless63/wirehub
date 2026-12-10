@@ -14,6 +14,7 @@ import type {
   ComponentDefinition,
   ConnectorDefinition,
   Db,
+  DrawingArtData,
   Issue,
   Joint,
   MechanicalDefinition,
@@ -91,7 +92,23 @@ export interface FrozenDefinitions {
    * absent in a version saved before vocabulary was frozen (that one reads today's lists)
    */
   vocab?: Vocab;
+  /**
+   * the drawing art its parts drew with when it was saved (`FrozenDrawingArt`); absent in a version
+   * saved before art was frozen (that one draws today's art)
+   */
+  drawingArt?: FrozenDrawingArt;
 }
+
+/** The sections of the drawing art a version keeps: the ones looked up by a part's id. */
+export const FROZEN_ART_SECTIONS = ['faces', 'plugs', 'profiles', 'cutaways'] as const;
+
+/**
+ * Drawing art as a saved version keeps it (`Db.drawingArt`, by section): one entry per key the
+ * sheets read for the design's parts. A key whose value is `null` was read and had no art when the
+ * version was saved, so art added under it later does not reach the revision. The host supplies it
+ * (`NewVersionInput.drawingArt`): the keys are the renderer's, which the model does not know.
+ */
+export type FrozenDrawingArt = { [S in (typeof FROZEN_ART_SECTIONS)[number]]?: Record<string, unknown> };
 
 export type {
   ApprovalState,
@@ -442,9 +459,48 @@ function overlay<T extends { id: string }>(frozen: readonly T[], live: readonly 
 }
 
 /**
+ * The drawing art a version draws with: under every key it froze, its own entry (none where the
+ * key had no art then); under any other key, and for what is not a part's art (label templates),
+ * today's. A version that froze no art reads today's throughout.
+ */
+export function versionDrawingArt(frozen: FrozenDrawingArt | undefined, live: DrawingArtData | undefined): DrawingArtData | undefined {
+  if (frozen === undefined) return live;
+  const out: DrawingArtData = { ...(live ?? {}) };
+  for (const section of FROZEN_ART_SECTIONS) {
+    const merged: Record<string, unknown> = { ...(live?.[section] ?? {}), ...(frozen[section] ?? {}) };
+    for (const key of Object.keys(merged)) if (merged[key] === null) delete merged[key];
+    if (Object.keys(merged).length === 0) delete out[section];
+    else out[section] = merged;
+  }
+  return Object.keys(out).length === 0 ? undefined : out;
+}
+
+/** `fresh` under `kept`: what a version already froze stays its own; only keys new to it take today's entry. */
+function mergeFrozenArt(kept: FrozenDrawingArt | undefined, fresh: FrozenDrawingArt | undefined): FrozenDrawingArt | undefined {
+  if (kept === undefined || fresh === undefined) return kept ?? fresh;
+  const out: FrozenDrawingArt = {};
+  for (const section of FROZEN_ART_SECTIONS) {
+    if (kept[section] === undefined && fresh[section] === undefined) continue;
+    out[section] = { ...(fresh[section] ?? {}), ...(kept[section] ?? {}) };
+  }
+  return out;
+}
+
+/** The kept art's sections in their fixed order, each with its keys sorted; an empty section is left out. */
+function canonicalFrozenArt(art: FrozenDrawingArt): FrozenDrawingArt {
+  const out: FrozenDrawingArt = {};
+  for (const section of FROZEN_ART_SECTIONS) {
+    const entries = Object.entries(art[section] ?? {}).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+    if (entries.length > 0) out[section] = Object.fromEntries(entries);
+  }
+  return out;
+}
+
+/**
  * The library a version renders and validates against: its frozen
  * definitions win; the live library only supplies what the version never
  * referenced (vocab, kits, and parts added while an unlocked version is edited).
+ * Its drawing art is the art it froze (`versionDrawingArt`).
  * Without `live`, the frozen definitions alone.
  */
 export function versionDb(definitions: FrozenDefinitions, live?: Db): Db {
@@ -474,6 +530,10 @@ export function versionDb(definitions: FrozenDefinitions, live?: Db): Db {
     // the processes it captured, and nothing else: the live vocabulary never reaches a version
     processes: definitions.processes ?? [],
     ...(tags === undefined ? {} : { tags }),
+    ...(() => {
+      const drawingArt = versionDrawingArt(definitions.drawingArt, live?.drawingArt);
+      return drawingArt === undefined ? {} : { drawingArt };
+    })(),
   };
 }
 
@@ -568,6 +628,7 @@ export function canonicalVersionFile(file: DesignVersionFile): DesignVersionFile
       ...(d.processes === undefined || d.processes.length === 0 ? {} : { processes: byId(d.processes) }),
       ...(d.tags === undefined ? {} : { tags: d.tags }),
       ...(d.vocab === undefined ? {} : { vocab: d.vocab }),
+      ...(d.drawingArt === undefined ? {} : { drawingArt: canonicalFrozenArt(d.drawingArt) }),
     },
     depictions: Object.fromEntries(
       Object.entries(file.depictions)
@@ -601,6 +662,8 @@ export interface NewVersionInput {
   basedOnRev?: number;
   /** defId → its artwork files' hashes, from the host (it owns and copies the bytes) */
   depictions?: Record<string, ArtworkFiles>;
+  /** the drawing art the design's parts draw with now, from the host (`FrozenDrawingArt`); absent: none is kept */
+  drawingArt?: FrozenDrawingArt;
 }
 
 /**
@@ -622,7 +685,10 @@ export function createVersion(input: NewVersionInput): DesignVersionFile {
     note,
     ...(input.basedOnRev === undefined ? {} : { basedOnRev: input.basedOnRev }),
     design: JSON.parse(JSON.stringify(design)) as CableDesign,
-    definitions: freezeDefinitions(design, input.db),
+    definitions: {
+      ...freezeDefinitions(design, input.db),
+      ...(input.drawingArt === undefined ? {} : { drawingArt: JSON.parse(JSON.stringify(input.drawingArt)) as FrozenDrawingArt }),
+    },
     depictions: input.depictions ?? {},
     history: [{ action: 'save', at: input.at, by: input.by, note }],
   });
@@ -715,6 +781,8 @@ export function markTarget(file: DesignVersionFile, at: string, by: string, bump
  * An unlocked version's edit: the new design, re-frozen (definitions the
  * version already had stay frozen; new ones come from `live`), the change
  * recorded under the unlock's reason, and the version locked again.
+ * `drawingArt` is the edited design's art as the host reads it now: entries the
+ * version already kept stay its own, and only keys new to it are added.
  */
 export function editVersion(
   file: DesignVersionFile,
@@ -723,13 +791,18 @@ export function editVersion(
   at: string,
   by: string,
   depictions?: Record<string, ArtworkFiles>,
+  drawingArt?: FrozenDrawingArt,
 ): DesignVersionFile {
   const reason = file.unlocked?.reason ?? '';
   const db = versionDb(file.definitions, live);
   // a sub-assembly added in the edit is frozen like the rest
   design = pinSubassemblies(design, live.assemblies === undefined ? db : { ...db, assemblies: live.assemblies }).design;
   // processes it already captured stay as captured; one the edit newly needs comes from the live vocabulary
-  const definitions = freezeDefinitions(design, { ...db, processes: overlay(file.definitions.processes ?? [], live.processes) });
+  const art = mergeFrozenArt(file.definitions.drawingArt, drawingArt === undefined ? undefined : (JSON.parse(JSON.stringify(drawingArt)) as FrozenDrawingArt));
+  const definitions: FrozenDefinitions = {
+    ...freezeDefinitions(design, { ...db, processes: overlay(file.definitions.processes ?? [], live.processes) }),
+    ...(art === undefined ? {} : { drawingArt: art }),
+  };
   const before = { design: file.design, definitions: file.definitions };
   const after = { design, definitions };
   const changes = diffLines(diffVersions(before, after));
@@ -761,7 +834,7 @@ const LIST_NOUN: Record<InstanceList, string> = {
   breakouts: 'breakout',
 };
 
-type DefinitionList = Exclude<keyof FrozenDefinitions, 'tags' | 'vocab'>;
+type DefinitionList = Exclude<keyof FrozenDefinitions, 'tags' | 'vocab' | 'drawingArt'>;
 const DEFINITION_LISTS: readonly DefinitionList[] = ['connectors', 'bodies', 'interfaces', 'wires', 'components', 'pcbas', 'mechanicals', 'processes'];
 const DEF_NOUN: Record<DefinitionList, string> = {
   connectors: 'connector',

@@ -203,6 +203,23 @@ function firstFace(keys: readonly (string | undefined)[]): { face: FaceArt; key:
 }
 
 /**
+ * The art keys a connector's traced face is looked for under, in order: its own (its id, its body's
+ * id, another connector on the same body), then its mate's of the other gender (drawn mirrored).
+ * `suppliedFace` reads these and nothing else, so they are also the keys a saved version keeps
+ * (`usedDrawingArt`).
+ */
+export function suppliedFaceKeys(def: ConnectorDefinition, library?: FaceLibrary): { own: string[]; mate: string[] } {
+  const present = (keys: readonly (string | undefined)[]): string[] => keys.filter((key): key is string => key !== undefined);
+  const sameBody = (body: string | undefined): string[] =>
+    body === undefined || library === undefined ? [] : library.connectors.filter((c) => c.body === body && c.id !== def.id).map((c) => c.id);
+  const own = present([def.id, def.body, ...sameBody(def.body)]);
+  if (def.gender !== 'male' && def.gender !== 'female') return { own, mate: [] };
+  const mateBody = def.body === undefined ? undefined : otherGender(def.body);
+  const mates = library === undefined ? [] : library.connectors.filter((c) => c.gender !== def.gender && c.gender !== undefined && mateBody !== undefined && c.body === mateBody).map((c) => c.id);
+  return { own, mate: present([otherGender(def.id), mateBody, ...mates]) };
+}
+
+/**
  * A traced face supplied as art (a module's, a pack's `drawing-art.json`, the hub's own), found for
  * this connector by, in turn: its own id; its body's id; another connector on the same body (a
  * second pinout on one shell draws the same face); and — mirrored — the same for its mate of the
@@ -210,14 +227,10 @@ function firstFace(keys: readonly (string | undefined)[]): { face: FaceArt; key:
  * side seen in a mirror.
  */
 export function suppliedFace(def: ConnectorDefinition, library?: FaceLibrary): { face: FaceArt; mirrored: boolean; key: string } | undefined {
-  const sameBody = (body: string | undefined): string[] =>
-    body === undefined || library === undefined ? [] : library.connectors.filter((c) => c.body === body && c.id !== def.id).map((c) => c.id);
-  const own = firstFace([def.id, def.body, ...sameBody(def.body)]);
+  const keys = suppliedFaceKeys(def, library);
+  const own = firstFace(keys.own);
   if (own !== undefined) return { face: own.key === def.id ? own.face : renamed(own.face, def, own.key), mirrored: false, key: own.key };
-  if (def.gender !== 'male' && def.gender !== 'female') return undefined;
-  const mateBody = def.body === undefined ? undefined : otherGender(def.body);
-  const mates = library === undefined ? [] : library.connectors.filter((c) => c.gender !== def.gender && c.gender !== undefined && mateBody !== undefined && c.body === mateBody).map((c) => c.id);
-  const mate = firstFace([otherGender(def.id), mateBody, ...mates]);
+  const mate = firstFace(keys.mate);
   if (mate === undefined) return undefined;
   return { face: mirrorFace(renamed(mate.face, def, mate.key), `${mate.key}, mirrored for the ${def.gender}`), mirrored: true, key: mate.key };
 }
@@ -322,11 +335,17 @@ export function tracedFaceIds(): string[] {
  * where the owner has drawn one (the 3.5 mm TRS).
  */
 export function plugFor(defId: string, options: { angled?: boolean } = {}): FaceArt | undefined {
+  const [straight, rightAngle] = plugKeys(defId);
   if (options.angled === true) {
-    const angled = registeredPlug(`${defId}-ra`);
+    const angled = registeredPlug(rightAngle);
     if (angled !== undefined) return angled;
   }
-  return registeredPlug(defId);
+  return registeredPlug(straight);
+}
+
+/** The art keys `plugFor` reads for a connector or body id: its own, and the 90° version's. */
+export function plugKeys(defId: string): [straight: string, rightAngle: string] {
+  return [defId, `${defId}-ra`];
 }
 
 /** Connector definition ids with a side-view plug (the `-ra` ones are the 90° versions). */

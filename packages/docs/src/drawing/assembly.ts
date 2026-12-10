@@ -112,6 +112,30 @@ function alongLead(x1: number, y1: number, x2: number, y2: number, t: number): {
 
 const ROUND = new Set(['rca', 'bnc', '3.5mm', 'trs', '2.5mm']);
 
+/** The profile key of one mold over one connector (`<mold>.<connector>`), for a mold shared by several plugs. */
+function moldOverConnectorKey(mold: string, connector: string | undefined): string {
+  return `${mold}.${connector}`;
+}
+
+/**
+ * Every profile key the illustration reads for a design: each placed mechanical (a mold, hood or
+ * shell on a connector, a breakout's mold, a mold along a segment) by its own id and over each
+ * connector, and each connector by its id and its body's. A saved version keeps these (`usedDrawingArt`).
+ */
+export function profileKeys(design: CableDesign, db: Db, connectors: readonly string[]): string[] {
+  const keys = new Set<string>();
+  for (const id of connectors) {
+    keys.add(id);
+    const body = findConnector(db, id)?.body;
+    if (body !== undefined) keys.add(body);
+  }
+  for (const m of design.instances.mechanical ?? []) {
+    keys.add(m.def);
+    for (const id of connectors) keys.add(moldOverConnectorKey(m.def, id));
+  }
+  return [...keys];
+}
+
 /**
  * The line art of a connector port: its attached mold or hood (that mold over this connector first,
  * `<mold>.<connector>`, for a mold shared by several plugs), then the connector, then its body;
@@ -123,7 +147,7 @@ function portProfile(port: DrawingPort, design: CableDesign, db: Db): { art: Pro
   const generic = { art: genericProfile('plug', ROUND.has((def?.family ?? '').toLowerCase())), generic: true };
   const attached = (design.instances.mechanical ?? []).filter((m) => m.attachedTo === port.instance);
   for (const m of attached) {
-    const art = registeredProfile(`${m.def}.${port.connectorDef}`) ?? registeredProfile(m.def);
+    const art = registeredProfile(moldOverConnectorKey(m.def, port.connectorDef)) ?? registeredProfile(m.def);
     if (art !== undefined) return { art: profileView(art), generic: false, mold: m.id };
   }
   if (attached.length > 0) return generic;

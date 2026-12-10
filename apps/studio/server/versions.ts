@@ -79,6 +79,7 @@ import {
   UNCAPTURABLE_CODES,
   versionIntegrityIssues,
 } from '@wirehub/model';
+import { usedDrawingArt } from '@wirehub/docs';
 
 import type { ApiError, ApiResponse } from './api.ts';
 import type { DesignStore } from './designs.ts';
@@ -820,6 +821,8 @@ async function saveVersion(
     by: actorName(user) ?? user.name,
     note,
     ...(status.basedOnRev === undefined ? {} : { basedOnRev: status.basedOnRev }),
+    // the drawing art its parts draw with now: its sheets print this, not art traced or changed later
+    drawingArt: usedDrawingArt(design, live),
   });
   const art = await artwork(store, draft);
   const inputs = await inputsOf(deps, draft.design, draft.definitions, art.files, 'version-save', { withCovers: true, at });
@@ -1143,7 +1146,8 @@ async function editLocked(deps: VersionDeps, store: VersionStore, file: DesignVe
     return fail(422, `${await versionName(deps, store, file.designId, file.rev)} cannot be locked again as it is.`, 'Nothing was written. A placed design is missing or places itself.', blocking);
   }
   const at = (deps.now ?? (() => new Date().toISOString()))();
-  const edited = editVersion(file, design, live, at, user.name);
+  // art the revision already kept stays its own; a part new to it takes the art it has today
+  const edited = editVersion(file, design, live, at, user.name, undefined, usedDrawingArt(design, frozenDb));
   // artwork the revision already kept stays its own; a part new to it is copied as it is today
   const art = await artwork(store, edited);
   const fresh = Object.fromEntries(Object.entries(art.files).filter(([defId]) => edited.depictions[defId] === undefined));

@@ -74,6 +74,52 @@ describe('freezing', () => {
   });
 });
 
+describe('frozen drawing art', () => {
+  const live = {
+    src: 'synthetic example',
+    faces: { 'de9-male': { mark: 'today' }, 'de9-female': { mark: 'added later' }, 'other-part': { mark: 'other' } },
+    profiles: { 'de9-male': { mark: 'today' } },
+    labelTemplates: { bench: { mark: 'template' } },
+  };
+  const kept = { profiles: { 'de9-male': { mark: 'saved' } }, faces: { 'de9-male': { mark: 'saved' }, 'de9-female': null } };
+
+  it('is kept with the definitions when the host supplies it, in a fixed order', () => {
+    const version = createVersion({ design, db, rev: 0, at: 't', by: 'Owner', note: 'n', drawingArt: kept });
+    expect(JSON.stringify(version.definitions.drawingArt)).toBe('{"faces":{"de9-female":null,"de9-male":{"mark":"saved"}},"profiles":{"de9-male":{"mark":"saved"}}}');
+    expect(Object.keys(version.definitions).at(-1)).toBe('drawingArt');
+    expect(formatVersionJson(version)).toContain('"drawingArt"');
+    // nothing supplied, nothing kept: the file is what it was before versions kept art
+    expect(v0().definitions.drawingArt).toBeUndefined();
+    expect(formatVersionJson(v0())).not.toContain('drawingArt');
+  });
+
+  it('draws its own art under every key it froze, and none where the key had none', () => {
+    const version = createVersion({ design, db, rev: 0, at: 't', by: 'Owner', note: 'n', drawingArt: kept });
+    const art = versionDb(version.definitions, { ...db, drawingArt: live }).drawingArt;
+    expect(art?.faces).toEqual({ 'de9-male': { mark: 'saved' }, 'other-part': { mark: 'other' } });
+    expect(art?.profiles).toEqual({ 'de9-male': { mark: 'saved' } });
+    // what is not a part's art is today's
+    expect(art?.labelTemplates).toEqual(live.labelTemplates);
+    // the library's art going away later changes nothing it froze
+    expect(versionDb(version.definitions, db).drawingArt).toEqual({ faces: { 'de9-male': { mark: 'saved' } }, profiles: { 'de9-male': { mark: 'saved' } } });
+  });
+
+  it("a version saved before art was frozen draws today's", () => {
+    expect(versionDb(v0().definitions, { ...db, drawingArt: live }).drawingArt).toEqual(live);
+    expect(versionDb(v0().definitions, db).drawingArt).toBeUndefined();
+  });
+
+  it('an edit keeps what the version froze and adds only keys new to it', () => {
+    const unlocked = unlockVersion(createVersion({ design, db, rev: 0, at: 't', by: 'Owner', note: 'n', drawingArt: kept }), 't1', 'Alex', 'a part added');
+    const fresh = { faces: { 'de9-male': { mark: 'today' }, 'de9-female': { mark: 'added later' }, 'new-part': { mark: 'new' } } };
+    const after = editVersion(unlocked, design, db, 't2', 'Alex', undefined, fresh);
+    expect(after.definitions.drawingArt).toEqual({ faces: { 'de9-female': null, 'de9-male': { mark: 'saved' }, 'new-part': { mark: 'new' } }, profiles: kept.profiles });
+    // an edit that supplies none leaves the kept art alone; a version that kept none starts with today's
+    expect(editVersion(unlocked, design, db, 't2', 'Alex').definitions.drawingArt).toEqual(unlocked.definitions.drawingArt);
+    expect(editVersion(unlockVersion(v0(), 't1', 'Alex', 'x'), design, db, 't2', 'Alex', undefined, fresh).definitions.drawingArt).toEqual(fresh);
+  });
+});
+
 describe('the file', () => {
   it('is deterministic and records the save', () => {
     expect(formatVersionJson(v0())).toBe(formatVersionJson(v0()));
