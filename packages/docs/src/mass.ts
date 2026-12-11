@@ -130,6 +130,10 @@ function wireLine(ctx: Context, line: BomLine): LineMass {
   if (findWire(ctx.db, line.ref) === undefined) {
     return { ...withLength, rate: null, g: null, bound: 'unknown', missing: [missing('no-definition', record, line.provenance)] };
   }
+  // a loose bundle's wire with no stock named: the bundle's own grams per metre are not this wire's
+  if (line.loose?.named === false) {
+    return { ...withLength, rate: null, g: null, bound: 'unknown', missing: [missing('no-mass', record, line.provenance, `no stock is named for '${line.loose.element}'`)] };
+  }
   const rate = wireMassPerMetre(ctx.db, line.ref);
   if (rate === undefined) gaps.push(missing('no-mass', record, line.provenance));
   else if (rate.lowerBound === true) gaps.push(missing('lower-bound', record, line.provenance, 'its grams per metre are a lower bound'));

@@ -52,6 +52,7 @@ import { parseSubassemblyPortId, placedDesign, portsOfSubassembly, subassemblyIs
 import { recordMetaIssues } from './provenance.ts';
 import { moldIssues } from './mold.ts';
 import { stockFactIssues } from './stock-facts.ts';
+import { looseStockIssues } from './loose.ts';
 import { connectorGeometryIssues } from './connector-geometry.ts';
 import { validateVocab, vocabEntry, vocabReferenceIssues } from './vocab.ts';
 import { validateInterfaces } from './interfaces.ts';
@@ -729,6 +730,7 @@ export function validateDb(db: Db, options: { scheme?: PartNumberScheme } = {}):
     if (!wire.src) issues.push(missingSrc(where));
     issues.push(...recordMetaIssues(wire, where));
     issues.push(...stockFactIssues(wire, where));
+    issues.push(...looseStockIssues(wire, db, where));
     for (const dupe of duplicateSiblingIds(wire.structure)) {
       issues.push(
         issue(

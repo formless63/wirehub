@@ -22,7 +22,9 @@
  *   name is `cs-`-prefixed so a host app cannot collide with it.
  */
 
-export { deriveBom, bomCategoryLabel, wireConsumption, unaccountedInstances, BOM_CATEGORY_ORDER } from './bom.ts';
+export { deriveBom, bomCategoryLabel, looseElementText, wireConsumption, unaccountedInstances, BOM_CATEGORY_ORDER } from './bom.ts';
+export { looseCoveringRows, looseCutRows, looseEndText, looseTwistNames } from './loose.ts';
+export type { LooseCoveringRow, LooseCutRow, LoosePair } from './loose.ts';
 export type {
   Bom,
   BomAssembly,
@@ -79,7 +81,7 @@ export { suppliedEnds, type SuppliedEnd } from './supplied.ts';
 export { breakoutSection } from './bench/breakouts.ts';
 export { costLineOf, deriveCost, formatMoney } from './cost.ts';
 export type { CostLine, CostOptions, CostPricing, CostSummary } from './cost.ts';
-export { BOM_SECTIONS, bomSheetBody, bomSheetMarkdown, deriveBomSheet } from './bom-sheet.ts';
+export { BOM_SECTIONS, bomSheetBody, bomSheetMarkdown, deriveBomSheet, designAtTrunkLength } from './bom-sheet.ts';
 export { itemBomSheet, renderItemBomMarkdown, renderItemBomSheet } from './item-bom.ts';
 export type { ItemBomInput, ItemBomLine } from './item-bom.ts';
 export type { BomSection, BomSheet, BomSheetLine, BomSheetOptions } from './bom-sheet.ts';

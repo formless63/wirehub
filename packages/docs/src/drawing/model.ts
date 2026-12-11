@@ -43,6 +43,10 @@ import {
   integratedConnectorDuplicates,
   isGroundPin,
   passThroughRuns,
+  isLooseStock,
+  looseTotals,
+  resolveElementPath,
+  wireDisplayName,
   ncPinsAt,
   ncPinsText,
   removedPinsAt,
@@ -60,6 +64,7 @@ import {
 } from '@wirehub/model';
 
 import { compareStrings } from '../text.ts';
+import { looseElementText } from '../bom.ts';
 import { faceFor, materialFromLabel, plugFor, type FaceArt, type FaceSource } from './faces.ts';
 import { clearFaceLabels, faceHeaderLines, outlineShell, withShellTab } from './face-extras.ts';
 
@@ -1481,9 +1486,13 @@ export function deriveDrawing(design: CableDesign, db: Db, meta: DrawingMeta = {
   for (const [material, refs] of connectorLines) {
     bom.push({ n: bom.length + 1, reference: refs.join(', '), material, qty: String(refs.length) });
   }
-  if (trunk !== undefined) {
+  // a loose bundle is no part: each wire it is built from is a line, and its covering (the loom), by total length
+  const looseRows = looseBomRows(design, db);
+  if (trunk !== undefined && !isLooseStock(wire)) {
     bom.push({ n: bom.length + 1, reference: 'CABLE', material: cableMaterial(cores, wire?.label ?? trunk.def), qty: 'X' });
   }
+  for (const row of looseRows) bom.push({ n: bom.length + 1, ...row });
+  const loomRow = bom.find((row) => row.reference === 'LOOM');
   // a run passing through a breakout uncut is the trunk cable itself
   const runIds = new Set(passThroughRuns(design, db).map((r) => r.segment));
   const leadTables: LeadTable[] = [];
@@ -1496,7 +1505,10 @@ export function deriveDrawing(design: CableDesign, db: Db, meta: DrawingMeta = {
     // a separate run is named by its segment, so its wire-table block and its BOM line read as one
     const at = separate.findIndex((lead) => lead.segment === segment);
     const shared = current && at < 0 ? leadLines.get(material) : undefined;
-    if (shared !== undefined) {
+    if (isLooseStock(findWire(db, segment.def))) {
+      // its wires are in the bundle's lines above; the run is balloned for its loom
+      if (loomRow !== undefined) leadBom[segment.id] = loomRow.n;
+    } else if (shared !== undefined) {
       shared.qty = String(Number(shared.qty) + 1);
       leadBom[segment.id] = shared.n;
     } else {
@@ -1770,6 +1782,21 @@ function separateLeads(
 }
 
 /** A lead's BOM material: "2C SHIELDED LEAD, 300 MM", or the stock's name when it has no cores. */
+/**
+ * The BOM rows of the design's loose bundles (`@wirehub/model` `loose.ts`): `WIRE` for each stock a
+ * conductor is cut from, `LOOM` for each covering, each with the total length cut from it.
+ */
+function looseBomRows(design: CableDesign, db: Db): Omit<BomRow, 'n'>[] {
+  return looseTotals(design, db).map((total) => {
+    const stock = total.stock === undefined ? undefined : findWire(db, total.stock);
+    const bundle = findWire(db, total.bundle);
+    const element = bundle === undefined ? undefined : resolveElementPath(bundle.structure, total.element);
+    const material = (stock === undefined ? looseElementText(element, total.element, total.kind) : wireDisplayName(db, stock.id)).toUpperCase();
+    // cut-to-length stock: the quantity is "X", as for a cable, and the total is with the material, as a lead's length is
+    return { reference: total.kind === 'wire' ? 'WIRE' : 'LOOM', material: `${material}${total.lengthMm === undefined ? '' : `, ${Math.round(total.lengthMm)} MM`}`, qty: 'X' };
+  });
+}
+
 function leadMaterial(db: Db, segment: SegmentInstance): string {
   const def = findWire(db, segment.def);
   const length = segment.lengthMm === undefined ? '' : `, ${Math.round(segment.lengthMm)} MM`;

@@ -748,6 +748,8 @@ export { MAX_MOLD_EXITS, MOLD_BODIES, moldIssues, moldProblems, normaliseMold, u
 export type { MoldBody, MoldExit, MoldSpec } from './mold.ts';
 export { mouldSpelling, spell, withMouldSpelling } from './spelling.ts';
 // ---- a wire stock's physical facts: bend radius, lay pitch, filler / binder / tape layers ----
+export { WIRE_BUILDS, isLooseStock, looseCoveringPaths, looseCuts, loosePairGroups, looseStockIssues, looseTotals, looseWirePaths } from './loose.ts';
+export type { LooseCut, LooseTotal, WireBuild } from './loose.ts';
 export { BEND_RADIUS_BASES, LAY_HANDS, LAYER_ROLES, bendRadiusProblems, isRoledLayer, layPitchProblems, roledLayers, stockFactIssues, stockFactProblems } from './stock-facts.ts';
 export type { BendRadiusBasis, LayHand, LayerRole, WireBendRadius, WireLayPitch } from './stock-facts.ts';
 // ---- a connector's outside for a part made around it: envelope and mating face, in its model's frame ----

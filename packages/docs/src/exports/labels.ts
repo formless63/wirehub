@@ -5,11 +5,13 @@
  * Generated, never authored: the designation of a run is `W<n>`, n counting the
  * design's wire segments in order (the trunk first, as the bench does); an end
  * is `W<n>-A` or `W<n>-B` (`a` = source side, `b` = destination side), and its
- * label also names what the end connects to. Same design, same labels.
+ * label also names what the end connects to. An end spliced onto another run
+ * says so (`Splice end, onto W1`), and the label at the run's other end is
+ * named for what that end lands on (`J4 end`). Same design, same labels.
  * Runs the contract manufacturer supplies terminated are not labelled here.
  */
 
-import { findWire, resolveElementPath, type CableDesign, type Db } from '@wirehub/model';
+import { breakoutAt, findWire, resolveElementPath, type CableDesign, type Db } from '@wirehub/model';
 
 import { trunkSegment } from '../drawing/model.ts';
 import { suppliedEnds } from '../supplied.ts';
@@ -31,7 +33,10 @@ export interface WireLabel {
   designation: string;
   /** a core's conductor path, for a per-core label */
   core?: string;
-  /** the label's text lines, top to bottom: `W1-A`, `Source end: J1`, `Destination end: J2` (this end first) */
+  /**
+   * the label's text lines, top to bottom: `W1-A`, `Source end: J1`, `Destination end: J2` (this end first);
+   * on a run with a spliced end, `W4-A`, `Splice end, onto W1`, `Far end: J4` and `W4-B`, `J4 end`, `Far end: splice onto W1`
+   */
   lines: string[];
   /** distance from the end of the jacket to the near edge of the marker (mm) */
   offsetMm: number;
@@ -64,6 +69,36 @@ function connectedTo(design: CableDesign, segment: string, end: 'a' | 'b'): stri
   return [...out].sort(compareStrings);
 }
 
+/**
+ * The runs an end is spliced onto: every joint made at it lands on the end of another run, none on
+ * a part, and no end involved is in a breakout (a leg out of a mold is named as it always was).
+ * Empty when the end is not a splice.
+ */
+function splicedOnto(design: CableDesign, segment: string, end: 'a' | 'b'): string[] {
+  if (breakoutAt(design, segment, end) !== undefined) return [];
+  const segments = new Set(design.instances.segments.map((s) => s.id));
+  const hosts = new Set<string>();
+  for (const joint of design.joints) {
+    for (const [near, far] of [[joint.a, joint.b], [joint.b, joint.a]] as const) {
+      if (near.instance !== segment || near.end !== end || far.instance === segment) continue;
+      if (!segments.has(far.instance) || far.end === undefined || breakoutAt(design, far.instance, far.end) !== undefined) return [];
+      hosts.add(far.instance);
+    }
+  }
+  return [...hosts].sort(compareStrings);
+}
+
+/**
+ * The lines for an end of a run that has a spliced end. "Source end" and "Destination end" do not
+ * tell the two labels of such a lead apart, so each is named for what its own end is: the splice,
+ * or the part it lands on.
+ */
+function splicedRunLines(head: string, here: readonly string[], there: readonly string[], hereHosts: readonly string[], thereHosts: readonly string[]): string[] {
+  const near = hereHosts.length > 0 ? `Splice end, onto ${hereHosts.join(', ')}` : here.length === 0 ? undefined : `${here.join(', ')} end`;
+  const far = thereHosts.length > 0 ? `Far end: splice onto ${thereHosts.join(', ')}` : there.length === 0 ? undefined : `Far end: ${there.join(', ')}`;
+  return [head, ...(near === undefined ? [] : [near]), ...(far === undefined ? [] : [far])];
+}
+
 /** One label per end of every wire run, in designation order, `a` before `b`. */
 export function deriveLabels(design: CableDesign, db: Db): WireLabel[] {
   const trunk = trunkSegment(design, db)?.id;
@@ -72,12 +107,20 @@ export function deriveLabels(design: CableDesign, db: Db): WireLabel[] {
     ...design.instances.segments.filter((s) => s.id === trunk),
     ...design.instances.segments.filter((s) => s.id !== trunk),
   ];
-  const labels: WireLabel[] = [];
-  let n = 0;
+  // every run's designation first: a spliced end names the run it is on as that run's own labels do
+  const designations = new Map<string, string>();
   for (const segment of order) {
-    if (covered.has(segment.id)) continue;
-    n += 1;
-    const designation = segment.label?.trim() || `W${n}`;
+    if (!covered.has(segment.id)) designations.set(segment.id, segment.label?.trim() || `W${designations.size + 1}`);
+  }
+  const labels: WireLabel[] = [];
+  for (const segment of order) {
+    const designation = designations.get(segment.id);
+    if (designation === undefined) continue;
+    const hosts = {
+      a: splicedOnto(design, segment.id, 'a').map((id) => designations.get(id) ?? designationOf(design, id)),
+      b: splicedOnto(design, segment.id, 'b').map((id) => designations.get(id) ?? designationOf(design, id)),
+    };
+    const spliced = hosts.a.length > 0 || hosts.b.length > 0;
     const wire = findWire(db, segment.def);
     const offset =
       segment.lengthMm === undefined ? DEFAULT_OFFSET_MM : Math.max(MIN_OFFSET_MM, Math.min(DEFAULT_OFFSET_MM, Math.floor(segment.lengthMm / 4)));
@@ -94,11 +137,13 @@ export function deriveLabels(design: CableDesign, db: Db): WireLabel[] {
         lines:
           own.length > 0
             ? own
-            : [
-                `${designation}-${end.toUpperCase()}`,
-                ...(here.length === 0 ? [] : [`${endWord(end)}: ${here.join(', ')}`]),
-                ...(there.length === 0 ? [] : [`${endWord(end === 'a' ? 'b' : 'a')}: ${there.join(', ')}`]),
-              ],
+            : spliced
+              ? splicedRunLines(`${designation}-${end.toUpperCase()}`, here, there, hosts[end], hosts[end === 'a' ? 'b' : 'a'])
+              : [
+                  `${designation}-${end.toUpperCase()}`,
+                  ...(here.length === 0 ? [] : [`${endWord(end)}: ${here.join(', ')}`]),
+                  ...(there.length === 0 ? [] : [`${endWord(end === 'a' ? 'b' : 'a')}: ${there.join(', ')}`]),
+                ],
         offsetMm: offset,
         position: `${offset} mm from the ${end === 'a' ? 'source' : 'destination'} end of the jacket`,
         ...(wire?.partNumber === undefined ? {} : { stock: wire.partNumber }),

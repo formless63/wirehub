@@ -722,6 +722,9 @@ export interface WireDraft {
   bendRadius?: WireBendRadius;
   /** the lay-up's twist pitch (`stock-facts.ts`), edited in the stock form's Fit section */
   layPitch?: WireLayPitch;
+  /** a loose bundle and the stock its elements are cut from (`loose.ts`), kept as read: no form control yet, the JSON pane edits them */
+  build?: WireDefinition['build'];
+  cutFrom?: Record<string, string>;
   lay?: {
     arrangement: WireLayOrder['arrangement'];
     direction: 'cw' | 'ccw';
@@ -929,6 +932,8 @@ export function wireFormOf(wire: WireDefinition): WireDraft | undefined {
     ...(wire.jacketMarking === undefined ? {} : { jacketMarking: { ...wire.jacketMarking } }),
     ...(wire.bendRadius === undefined ? {} : { bendRadius: { ...wire.bendRadius } }),
     ...(wire.layPitch === undefined ? {} : { layPitch: { ...wire.layPitch } }),
+    ...(wire.build === undefined ? {} : { build: wire.build }),
+    ...(wire.cutFrom === undefined ? {} : { cutFrom: { ...wire.cutFrom } }),
     ...(wire.layOrder === undefined
       ? {}
       : {
@@ -1056,6 +1061,8 @@ export function wireDefinitionOf(draft: WireDraft): WireDefinition {
     ...(draft.jacketMarking === undefined ? {} : { jacketMarking: { ...draft.jacketMarking } }),
     ...(draft.bendRadius === undefined ? {} : { bendRadius: { ...draft.bendRadius } }),
     ...(draft.layPitch === undefined ? {} : { layPitch: { ...draft.layPitch } }),
+    ...(draft.build === undefined ? {} : { build: draft.build }),
+    ...(draft.cutFrom === undefined ? {} : { cutFrom: { ...draft.cutFrom } }),
     structure,
   };
 }

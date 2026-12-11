@@ -350,6 +350,56 @@ practice, each step citing its source). The first provider with an answer wins; 
 sees the stock, the end's terminations and the shells, so instructions can differ per
 family or termination.
 
+The generic steps are chosen by facts of the design, so a sheet says only what that build needs
+(`bench/standard-work.ts`, `bench/model.ts`):
+
+- **A stock with no jacket** (loose wires in a bundle, a bare twisted pair: no insulation over the
+  whole structure) is cut and each conductor stripped. Nothing is said of an outer jacket, and
+  its strip figures are labelled `wires`.
+- **A loose bundle** (a stock with `build: 'loose'`, SPEC "Wire structure") is no piece of cable.
+  The kit pulls each wire it is built from and its covering by total length. The Cut table cuts
+  the covering to each run, and a **Cut wires** table cuts each conductor once, from end to end
+  through every breakout it passes uncut: the wire's colour and gauge, the stock, the length, and
+  what each end lands on (a pin, or a splice to another run's wire). The bundle has one Prep
+  block, not one a run, and nothing is said of a jacket: the covering is pulled on, not stripped.
+  A **pair twisted by hand** (two conductors of a `twisted-pair` group of the bundle that run
+  together, `LooseCut.pair`) is always shown, with no option: its two wires are next to each
+  other in the Cut wires table, which gains a **Twisted pair** column where each says which wire
+  it is twisted with ("Twist with Green (Data pair)"), and the Prep block gains a step after the
+  cut, "Twist the pair together along its whole length before it goes into the loom: White with
+  Green (Data pair)." A bundle with no pair has neither. The cut list export of a design with
+  such a pair has a last column `pair` (the group's element path on the pair's two rows); a
+  design without one keeps its columns. The cut length is the run's: no
+  allowance is added for the length a twist takes up.
+  The drawing's BOM lists `WIRE` and `LOOM` rows with their totals in place of `CABLE`, and the
+  cable's balloon points at the loom.
+- **Solder steps** (pre-tinning, the Solder block on the kit page, sleeving each landing) print
+  where something is soldered: a board pad, a part's leg, a bridge, or a connector pin whose
+  `construction` is not `crimp`, `idc` or `screw-terminal`. A connector with no construction on
+  record counts as soldered, and so does a sheet with no landing of its own. An all-crimp build
+  prints none of them; a build soldered at one end keeps them, without the sleeve step at its
+  crimp end.
+- **The shell step** asks for the jacket to be clamped in the strain relief only where a stock at
+  that end has a jacket.
+
+The end pages group each part at the end of the assembly where it is built (`trunkSides`). A part
+on the trunk's end belongs to that end. A part at the far end of a run that lands on parts at both
+ends (a third housing on a run out of the first housing's own cavities) belongs to the end of the
+run it is on, `a` the source and `b` the destination, as the parts list places it; one its runs do
+not place on a single side stays where its run starts. A part on a lead jointed onto the cable
+itself (a lead spliced onto another run's conductors, a leg out of a breakout) belongs to the end
+where that lead meets the cable, with both of the lead's strip figures: the splice is made there
+and the lead is built there. Each run end's strip figure is named by what it lands on: `board
+end`, `plug end` (or the part itself, `j3 end`, when both ends of the run are on parts), or
+`splice onto w1` for an end jointed onto another run.
+
+A run with a spliced end (every joint at it lands on another run's end, outside a breakout) is
+labelled for what each of its ends is, since "source end" and "destination end" do not tell the
+two labels of such a lead apart (`deriveLabels`): `W4-A`, `Splice end, onto W1`, `Far end: J4` at
+the splice and `W4-B`, `J4 end`, `Far end: splice onto W1` at the plug. The run it is spliced onto
+is named by its own designation, the one printed on its labels. Every other run keeps `Source
+end:` and `Destination end:`.
+
 A module reaches the hook through its `bench` contribution (`docs/modules.md`): either a
 `provider` with the signature above or declarative `rules` (`BenchStepRule`, in
 `@wirehub/model` `bench-types.ts`) that match on connector, family, wire or stock family and

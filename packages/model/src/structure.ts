@@ -20,7 +20,8 @@ import { authoredLines } from './authored-structure.ts';
 import type { GenericItem } from './generic-items.ts';
 import type { ItemRef } from './items.ts';
 import type { KitDefinition } from './kits.ts';
-import { findMechanical, findPcba, fittedSeparately, type CableDesign, type Db, type PcbaDefinition } from './model.ts';
+import { isLooseStock, looseTotals } from './loose.ts';
+import { findMechanical, findPcba, findWire, fittedSeparately, type CableDesign, type Db, type PcbaDefinition } from './model.ts';
 import { convertQty, uomDimension, type Uom } from './uom.ts';
 
 /* ------------------------------------------------------------------ *
@@ -54,6 +55,12 @@ export interface PartFold {
   cutMm?: number;
   /** a sub-assembly line: the revision it places (absent: the working copy) */
   rev?: number;
+  /**
+   * A line of a loose bundle (`loose.ts`): one wire, or the covering, pulled for it. One piece
+   * whose `cutMm` is the sum of every cut from that stock; `instances` are the segments the cuts
+   * run along. `def` is the stock bought, or the bundle itself when it names none for `element`.
+   */
+  loose?: { kind: 'wire' | 'covering'; bundle: string; element: string; cuts: number; named: boolean };
 }
 
 /** An instance whose part is on no line of its own: it is delivered inside another line. */
@@ -109,6 +116,8 @@ export function foldParts(design: CableDesign, db: Db, options: FoldOptions = {}
   /* --- wire stock: a run through a breakout is cut with its trunk --- */
   for (const instance of design.instances.segments) {
     if (runIds.has(instance.id) || covered.has(instance.id)) continue;
+    // a loose bundle is no part: its wires and its covering are the lines (below)
+    if (isLooseStock(findWire(db, instance.def))) continue;
     const own = runs.filter((r) => r.trunk === instance.id);
     let cutMm = instance.lengthMm;
     // the longest run out of the breakout is cut with the trunk (a run of unknown length leaves the cut as recorded)
@@ -117,6 +126,29 @@ export function foldParts(design: CableDesign, db: Db, options: FoldOptions = {}
     const role = instance.role ?? 'wire run';
     const key = `wire|${instance.def}|${role}|${cutMm ?? 'unspecified'}`;
     add(key, { category: 'wire', list: 'wires', def: instance.def, ...(cutMm === undefined ? {} : { cutMm }) }, instance.id, own.map((r) => r.segment), 1);
+    explicitPieces.add(key);
+  }
+
+  /* --- loose bundles: each wire and the covering, by total length --- */
+  for (const total of looseTotals(design, db, covered)) {
+    const key = total.stock === undefined ? `wire|${total.bundle}|loose|${total.element}` : `wire|${total.stock}|loose`;
+    const [first, ...rest] = total.segments;
+    add(
+      key,
+      {
+        category: 'wire',
+        list: 'wires',
+        def: total.stock ?? total.bundle,
+        ...(total.lengthMm === undefined ? {} : { cutMm: total.lengthMm }),
+        loose: { kind: total.kind, bundle: total.bundle, element: total.element, cuts: total.cuts.length, named: total.stock !== undefined },
+      },
+      first as string,
+      [],
+      1,
+    );
+    const fold = folds.get(key) as PartFold;
+    fold.instances.push(...rest);
+    fold.provenance.push(...rest);
     explicitPieces.add(key);
   }
 

@@ -62,6 +62,11 @@ column order.
 - **Cut list:** `stock_part_number, stock, piece, length_mm, length_in, quantity,
   variation_pn, segments`. Equal pieces fold into a quantity; a segment the contract
   manufacturer supplies terminated is not cut here.
+  A loose bundle (below) has a row for each wire, cut from end to end, and for each run's
+  covering; `piece` names the wire and what its two ends land on. A design with a pair twisted
+  by hand in a loose bundle has one more column at the end, `pair`: the element path of the
+  pair's `twisted-pair` group on its two wires, empty on every other row. A design with no such
+  pair has no `pair` column.
 - **Crimp list:** `connector, connector_part_number, cavity, wires, wire_mm2,
   contact_part_number, contact, seal_part_number, seal, plug_part_number, plug, strip_mm,
   crimp_height_mm, tool_part_number, tool, notes`. One row per cavity of every connector
@@ -72,6 +77,44 @@ column order.
 - **Labels:** `label_id, segment, end, designation, line_1, line_2, line_3, offset_mm,
   position, stock_part_number, length_mm`.
 - **Continuity:** below.
+
+### Loose bundles
+
+A stock can be a bundle of separate hook-up wires pulled into loom at assembly, not a made
+cable. Set `"build": "loose"` on the wire record (the JSON pane of the stock in the Library, or
+the API), and name the stock each element is cut from in `cutFrom`, by element path:
+
+```json
+{
+  "id": "loose-4-wire",
+  "label": "Four hook-up wires in braided loom",
+  "build": "loose",
+  "cutFrom": { "red": "hookup-24awg-red", "black": "hookup-24awg-black", "loom": "braided-sleeve-6mm" },
+  "structure": { "kind": "group", "id": "loose-4-wire", "role": "cable", "children": [
+    { "kind": "conductor", "id": "red", "color": "red", "areaMm2": 0.205 },
+    { "kind": "conductor", "id": "black", "color": "black", "areaMm2": 0.205 },
+    { "kind": "insulation", "id": "loom", "label": "Loom", "material": "pet-braid", "odMm": 6 }
+  ] },
+  "src": "…"
+}
+```
+
+Each entry is the id of another wire record: a single hook-up wire for a conductor, the sleeving
+for the covering (the insulation over everything). The bundle needs no part number of its own.
+
+- The BOM, the parts list on the build sheet, the mass and the cost list each wire and the loom
+  by the total length cut from it, in place of one cable line. A conductor with no entry is
+  listed by its gauge and colour with no part number, and the BOM says so.
+- Each conductor is cut once, from end to end. One that passes through a breakout uncut (fate
+  `through`) is a single piece of the summed length; one that ends in a breakout is cut to its
+  own run. The loom is cut to each run.
+- The build sheet has no jacket to strip, and prepares the bundle once.
+- Two wires that are twisted together by hand go in a group with `"role": "twisted-pair"` in the
+  bundle's structure, as the pairs of a made cable do. The build sheet lists the two next to
+  each other in its Cut wires table, each marked with the wire it is twisted with, and adds a
+  prep step to twist the pair before it goes into the loom. The cut list names the group in a
+  `pair` column. The pair is marked when both wires run the same way from end to end; the cut
+  length is not increased for the twist, so add what your twist rate takes up to the run's length.
 
 ## Wire labels
 
@@ -84,7 +127,9 @@ exported as CSV, and printable as a sheet: `labels.svg` is one page in millimetr
 3 × 7 grid of 63.5 × 38.1 mm labels (A4) or 3 × 10 of 66.7 × 25.4 mm (US letter); print it
 at 100%. `page=` and `copies=` (API and CLI) pick a page and repeat each label.
 Each label names the ends (`Source end: J1`, `Destination end: J2`, this end first) and
-carries the design's part number and revision. `preset=` picks the label stock (the A4 and
+carries the design's part number and revision. A lead with an end spliced onto another run
+is labelled for what each end is: `Splice end, onto W1` and `Far end: J4` at the splice,
+`J4 end` and `Far end: splice onto W1` at the plug. `preset=` picks the label stock (the A4 and
 Letter grids, or one label per page for Brady and Dymo sizes; the set is in Settings ›
 Documents, which also sets the default), and `qr=1` adds a QR code of the part number and
 revision, or of the address pattern set there (`{pn}` `{rev}` `{design}` `{label}`).

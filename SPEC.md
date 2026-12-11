@@ -130,6 +130,21 @@ type Element =
   conductors (drains) — that touch for the whole length of the stock, so they are one copper
   mass (a foil and the drain laid against it, for example). A screen is in at most one set.
   A stock whose screens are all in one set is **fully bonded**.
+- **Loose bundles** (`build?: 'loose'`, `cutFrom?: Record<elementPath, wireId>`, `loose.ts`): a
+  record that is no made cable but separate hook-up wires pulled into a covering (braided loom) at
+  assembly. Nobody buys or makes the section on its own, so it is never a part and needs no part
+  number. `cutFrom` names, by element path, the wire record each element is cut from: a
+  conductor's hook-up wire, the covering's sleeving (the covering is the insulation over
+  everything, the layer a made cable calls its jacket). `looseCuts(design, db)` gives every piece:
+  a conductor from one end to the other, as one piece through every breakout it passes uncut
+  (`throughPairs`), cut to its own run where it ends in one; and the covering, one piece a run.
+  `looseTotals` sums them per stock. Two conductors in a `twisted-pair` group of the bundle are a
+  pair twisted by hand before it goes into the covering: both cuts name the group (`LooseCut.pair`,
+  `loosePairGroups`) when both are cut and run along the same segments, and the two are next to
+  each other in the list. Nothing is added to a cut for the length the twist takes up. The part fold (`foldParts`) lists each stock as a line of the
+  total length in place of a cable line, so the BOM, the structure, the mass and the cost follow;
+  an element with no entry is listed by its own description, with no part number, and reported as
+  a gap. A design that uses no such record is unchanged.
 - A wire **segment instance** in a design has two ends, `a` and `b`. A wire terminal is
   `(segment, elementPath, end)`. Convention throughout: **end `a` = source side, end `b` =
   destination side**.

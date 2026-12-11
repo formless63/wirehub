@@ -14,6 +14,7 @@
 import {
   findPcba,
   findWire,
+  foldParts,
   formatMassValue,
   kitsContaining,
   placedDesign,
@@ -40,6 +41,19 @@ import { BENCH_STYLESHEET } from './bench/styles.ts';
 import { compareStrings, escapeHtml, escapeMarkdownCell, facts } from './text.ts';
 import { num } from './units.ts';
 import { cutWithRuns, runsOfTrunk } from './runs.ts';
+import { suppliedEnds } from './supplied.ts';
+
+/** The design with its trunk at another length (a length family's variation). */
+export function designAtTrunkLength(design: CableDesign, trunkId: string | undefined, mm: number): CableDesign {
+  if (trunkId === undefined) return design;
+  return { ...design, instances: { ...design.instances, segments: design.instances.segments.map((s) => (s.id === trunkId ? { ...s, lengthMm: mm } : s)) } };
+}
+
+/** What one line of a loose bundle (by its BOM key) totals with the trunk at `mm`. */
+function looseTotalAt(design: CableDesign, db: Db, trunkId: string | undefined, mm: number, key: string): number | undefined {
+  const at = designAtTrunkLength(design, trunkId, mm);
+  return foldParts(at, db, { supplied: suppliedEnds(at, db) }).folds.find((f) => f.key === key)?.cutMm;
+}
 
 /* ------------------------------------------------------------------ *
  * Model
@@ -112,6 +126,8 @@ export interface BomSheetLine {
   board?: { bare?: string; rev?: string; build?: string; jumpers?: string };
   /** wire: the stock's manufacturer and the length in mm */
   wire?: { manufacturer?: string; mm?: number };
+  /** a loose bundle's line (`BomLine.loose`): one wire or the covering, its length the total pulled */
+  loose?: NonNullable<BomLine['loose']>;
   /** a sub-assembly: the design it places and the pinned revision (absent: working copy) */
   subassembly?: { design: string; rev?: number };
   notes: string;
@@ -281,10 +297,12 @@ export function deriveBomSheet(design: CableDesign, db: Db, options: BomSheetOpt
 
   const trunkId = trunkSegment(design, db)?.id;
   const trunkRuns = runsOfTrunk(design, db, trunkId ?? '');
+  // a loose bundle's total at one variation: every cut summed again with the trunk at that length
+  const looseAt = (key: string, mm: number): number | undefined => looseTotalAt(design, db, trunkId, mm, key);
   const annotate = (line: BomLine, variation?: { pn: string; mm: number }): BomSheetLine => {
     const isWire = line.category === 'wire';
     // a family's trunk at one variation: that length plus its longest pass-through run, as the BOM cuts it
-    const mm = isWire ? (variation === undefined ? (line.totalMm ?? line.length?.mm) : cutWithRuns(variation.mm, trunkRuns)) : undefined;
+    const mm = isWire ? (variation === undefined ? (line.totalMm ?? line.length?.mm) : line.loose !== undefined ? looseAt(line.key, variation.mm) : cutWithRuns(variation.mm, trunkRuns)) : undefined;
     // feet to the hundredth (500 mm is 1.64 ft, not 2): `num` alone rounds to whole units
     const quantity = isWire && mm !== undefined ? num(mm / MM_PER_FT, 2).replace(/\.?0+$/, '') : String(line.qty);
     const out: BomSheetLine = {
@@ -319,7 +337,11 @@ export function deriveBomSheet(design: CableDesign, db: Db, options: BomSheetOpt
       const manufacturer = wire?.manufacturer ?? vendorOf(wire?.specRef);
       out.wire = { ...(manufacturer === undefined ? {} : { manufacturer }), ...(mm === undefined ? {} : { mm }) };
     }
-    if (out.state === 'unmapped') {
+    if (line.loose !== undefined) out.loose = line.loose;
+    if (out.state === 'unmapped' && line.loose?.named === false) {
+      // nothing to number: the bundle has not said which wire this is
+      out.reason = 'the bundle names no stock for it (cutFrom)';
+    } else if (out.state === 'unmapped') {
       out.reason = 'the definition carries no part number';
       const proposal = propose(line.category, line.ref, line.label);
       if (proposal !== undefined) out.proposal = proposal;

@@ -23,6 +23,7 @@ import type { CavityAssignment, HousingSpec, TerminationSpec } from './crimp.ts'
 import type { EnclosureSpec } from './enclosure.ts';
 import type { MoldSpec } from './mold.ts';
 import type { LayerRole, WireBendRadius, WireLayPitch } from './stock-facts.ts';
+import type { WireBuild } from './loose.ts';
 import type { ConnectorEnvelope, ConnectorMating } from './connector-geometry.ts';
 import type { DeviceLayout } from './device.ts';
 import type { AssemblyLibrary } from './subassemblies.ts';
@@ -254,6 +255,19 @@ export interface WireDefinition extends RecordMeta {
    * (`stock-facts.ts`). Not `layOrder`, which is where each core sits on the cut face.
    */
   layPitch?: WireLayPitch;
+  /**
+   * How the stock comes to the bench (`loose.ts`). `loose`: it is no made cable but separate
+   * hook-up wires pulled into a covering (braided loom) at assembly, so it is never a part of its
+   * own: the BOM lists each conductor's wire and the covering by length, the cut list cuts each
+   * conductor from end to end, and there is no jacket to strip. Absent: a made cable.
+   */
+  build?: WireBuild;
+  /**
+   * For a `loose` stock: the wire record each element is cut from, by element path (a conductor's
+   * hook-up wire, the covering's sleeving). An element with no entry is listed by its own
+   * description, with no part number.
+   */
+  cutFrom?: Record<string, string>;
   src: string;
 }
 

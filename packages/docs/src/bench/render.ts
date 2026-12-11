@@ -11,12 +11,13 @@
 import { spell } from '@wirehub/model';
 import { deriveLabels, labelsHtml } from '../exports/labels.ts';
 import { resolveTestParameters, type TestParameters } from '../exports/test-params.ts';
-import { findWire, placedDesign, stockScreens, resolveTerminal, terminalKey, validateDesign, type CableDesign, type Db, endName } from '@wirehub/model';
+import { findWire, isLooseStock, placedDesign, stockScreens, resolveTerminal, terminalKey, validateDesign, type CableDesign, type Db, endName } from '@wirehub/model';
 import { catalogDepictions, type DepictionSource } from '@wirehub/layout';
 
 import { deriveDrawing, type DrawingFace } from '../drawing/model.ts';
 import { bondLine, removedPinsLine, type Bridge } from './model.ts';
-import { deriveBomSheet, type BomSheet, type BomSheetOptions } from '../bom-sheet.ts';
+import { deriveBomSheet, designAtTrunkLength, type BomSheet, type BomSheetOptions } from '../bom-sheet.ts';
+import { looseCoveringRows, looseCutRows, looseTwistNames } from '../loose.ts';
 import { deriveTestSpec, type Port, type TestSpec } from '../test-spec.ts';
 import { brandSheetCss } from '../drawing/brand-font.ts';
 import { SHEET_STYLESHEET } from '../styles.ts';
@@ -25,7 +26,7 @@ import { lengthFromMm } from '../units.ts';
 import { conductorPaint } from '@wirehub/render-svg';
 import { boardFigure, breakoutFigure, faceFigure, landingWords, stripFigure, type FaceSource } from './figures.ts';
 import { footHtml, headerFrameCss, headerHtml, type SheetHeader } from './header.ts';
-import { deriveBench, type Bench, type BenchEnd, type Landing, type SegmentEnd, type Termination } from './model.ts';
+import { buildSoldered, deriveBench, endSolderless, segmentSoldered, stockJacketed, type Bench, type BenchEnd, type Landing, type SegmentEnd, type Termination } from './model.ts';
 import { breakoutSection } from './breakouts.ts';
 import { assemblySteps, endSteps, prepSteps, qaSteps, solderStep, shellSets, type Step } from './standard-work.ts';
 import { BENCH_STYLESHEET } from './styles.ts';
@@ -112,14 +113,16 @@ export function subassembliesHtml(design: CableDesign, db: Db): string {
 }
 
 function pullList(bom: BomSheet): string {
-  const rows = bom.lines.filter((l) => l.section !== 'wire');
+  // stock is cut, not pulled; a loose bundle's wires and covering are pulled, each by its total length
+  const rows = bom.lines.filter((l) => l.section !== 'wire' || l.loose !== undefined);
   if (rows.length === 0) return '';
   const body = rows
     .map((l) => {
       // no part number yet: a dash, the reason on hover — never a shouted placeholder
       const part = l.sku === undefined || l.sku === '' ? '—' : l.sku;
       const extra = [l.board?.build, l.board?.jumpers].filter((s): s is string => s !== undefined).join(' · ');
-      return `<tr><td><span class="cs-check"></span></td><td class="cs-num">${escapeHtml(l.quantity)}</td><td class="cs-sku"${part === '—' ? ` title="${escapeHtml(l.reason ?? 'No part number')}"` : ''}>${escapeHtml(part)}</td><td>${escapeHtml(l.label)}${
+      const quantity = l.loose === undefined ? l.quantity : l.wire?.mm === undefined ? '—' : `${Math.round(l.wire.mm)} mm`;
+      return `<tr><td><span class="cs-check"></span></td><td class="cs-num">${escapeHtml(quantity)}</td><td class="cs-sku"${part === '—' ? ` title="${escapeHtml(l.reason ?? 'No part number')}"` : ''}>${escapeHtml(part)}</td><td>${escapeHtml(l.label)}${
         extra === '' ? '' : `<span class="cs-jumpers">${escapeHtml(extra)}</span>`
       }</td><td>${escapeHtml(l.location)}</td></tr>`;
     })
@@ -141,8 +144,22 @@ function cutList(design: CableDesign, db: Db, header: SheetHeader, supplied: rea
   }
   // a run through a breakout uncut is cut with its trunk: the trunk's row is longer by the longest run
   const runIds = runSegmentIds(design, db);
+  // a loose bundle is no piece of stock: its covering is cut to each run here, its wires in their own table
+  const coverings = looseCoveringRows(atVariation(design, db, header), db, covered);
   for (const segment of design.instances.segments) {
-    if (covered.has(segment.id) || runIds.has(segment.id)) continue;
+    if (covered.has(segment.id)) continue;
+    if (isLooseStock(findWire(db, segment.def))) {
+      const piece = segment.id === trunk?.id ? 'trunk' : (segment.role ?? segment.id).replace(/\s*\(.*$/, '');
+      for (const row of coverings.filter((c) => c.segment === segment.id)) {
+        rows.push(
+          `<tr><td><span class="cs-check"></span></td><td>${escapeHtml(`${row.name}, ${piece}`)}</td><td class="cs-sku">${escapeHtml(row.stockPartNumber ?? '—')}</td><td>${escapeHtml(row.stock)}</td><td class="cs-num">${escapeHtml(
+            row.length === undefined ? '—' : `${row.length.mm} mm`,
+          )}</td><td class="cs-num">${escapeHtml(row.length === undefined ? '' : row.length.text.replace(/^[\d.]+ mm \(|\)$/g, ''))}</td><td class="cs-sku"></td></tr>`,
+        );
+      }
+      continue;
+    }
+    if (runIds.has(segment.id)) continue;
     const wire = findWire(db, segment.def);
     const isTrunk = segment.id === trunk?.id;
     const runs = runsOfTrunk(design, db, segment.id);
@@ -170,6 +187,29 @@ function cutList(design: CableDesign, db: Db, header: SheetHeader, supplied: rea
   }
   if (rows.length === 0) return '';
   return `<table class="cs-cut"><thead><tr><th></th><th>Piece</th><th>Stock</th><th>Description</th><th class="cs-num">Cut</th><th class="cs-num">ft · in</th><th>For</th></tr></thead><tbody>${rows.join('')}</tbody></table>`;
+}
+
+/** The design at the sheet's one variation length; the design itself when the sheet is for no single variation. */
+function atVariation(design: CableDesign, db: Db, header: SheetHeader): CableDesign {
+  return header.variation === undefined ? design : designAtTrunkLength(design, trunkSegment(design, db)?.id, header.variation.mm);
+}
+
+/** The wires of the design's loose bundles: one row a wire, cut from end to end through every breakout it passes. */
+function wireCutList(design: CableDesign, db: Db, header: SheetHeader, supplied: readonly SuppliedEnd[]): string {
+  const covered = new Set(supplied.flatMap((s) => [...s.covers]));
+  const cuts = looseCutRows(atVariation(design, db, header), db, covered);
+  if (cuts.length === 0) return '';
+  // a pair twisted by hand: its two wires are next to each other, and each says which it is twisted with
+  const paired = cuts.some((row) => row.pair !== undefined);
+  const body = cuts
+    .map(
+      (row) =>
+        `<tr${row.pair === undefined ? '' : ` data-pair="${escapeHtml(row.pair.group)}"`}><td><span class="cs-check"></span></td><td>${swatch(row.colour)}${escapeHtml(row.name)}</td>${paired ? `<td>${escapeHtml(row.pair?.text ?? '')}</td>` : ''}<td>${escapeHtml(row.gauge ?? '')}</td><td class="cs-sku">${escapeHtml(row.stockPartNumber ?? '—')}</td><td class="cs-num">${escapeHtml(
+          row.length === undefined ? '—' : `${row.length.mm} mm`,
+        )}</td><td class="cs-num">${escapeHtml(row.length === undefined ? '' : row.length.text.replace(/^[\d.]+ mm \(|\)$/g, ''))}</td><td>${escapeHtml(row.from)}</td><td>${escapeHtml(row.to)}</td></tr>`,
+    )
+    .join('');
+  return `<table class="cs-cut" data-wire-cuts=""><thead><tr><th></th><th>Wire</th>${paired ? '<th>Twisted pair</th>' : ''}<th>Gauge</th><th>Stock</th><th class="cs-num">Cut</th><th class="cs-num">ft · in</th><th>From</th><th>To</th></tr></thead><tbody>${body}</tbody></table>`;
 }
 
 /* ------------------------------------------------------------------ *
@@ -200,6 +240,37 @@ function faceFor(drawing: ReturnType<typeof deriveDrawing>, instance: string): F
   if (face !== undefined) return { art: face.face, pins: face.pins, traced: face.traced, bridges: face.bridges, caption: face.face.subtitle ?? 'Solder side' };
   // a side-view plug (an RCA on a whip) has no face to land on: its landings are listed
   return undefined;
+}
+
+/**
+ * What a run's end is called on its strip figure, by what it lands on: `board end` on a board;
+ * `plug end` on a connector or part, or `j3 end` when the run's other end is on a part too and
+ * "plug end" would name both; `splice onto w1` when it is jointed onto another run and lands on
+ * nothing.
+ */
+export function runEndName(se: Pick<SegmentEnd, 'segment' | 'end'>, end: BenchEnd, other: BenchEnd | undefined, design: CableDesign): string {
+  const landingsAt = (side: BenchEnd | undefined, segEnd: 'a' | 'b'): Landing[] =>
+    (side?.terminations ?? []).flatMap((t) => t.landings.filter((l) => l.segment === se.segment && l.segEnd === segEnd));
+  const here = [...landingsAt(end, se.end), ...landingsAt(other, se.end)];
+  if (here.some((l) => l.target.kind === 'pcba')) return 'board end';
+  const parts = [...new Set(here.map((l) => l.target.instance))];
+  if (parts.length > 0) {
+    const far = se.end === 'a' ? 'b' : 'a';
+    const twice = [...landingsAt(end, far), ...landingsAt(other, far)].some((l) => l.target.kind !== 'pcba');
+    return twice ? `${parts.join(' + ')} end` : 'plug end';
+  }
+  const segments = new Set(design.instances.segments.map((s) => s.id));
+  const runs: string[] = [];
+  for (const joint of design.joints) {
+    for (const [near, far] of [
+      [joint.a, joint.b],
+      [joint.b, joint.a],
+    ] as const) {
+      if (near.instance !== se.segment || near.end !== se.end || far.instance === se.segment || !segments.has(far.instance)) continue;
+      if (!runs.includes(far.instance)) runs.push(far.instance);
+    }
+  }
+  return runs.length === 0 ? 'plug end' : `splice onto ${runs.join(' + ')}`;
 }
 
 function omittedParts(term: Termination, db: Db, source: DepictionSource | undefined): string[] {
@@ -235,18 +306,23 @@ function endPage(
 
   // strip, then the board's own notes
   // the trunk's strip on the left; a whip's or lead's ends on the right, under the board notes
+  // loose wires and a bare pair have no jacket: the figure's cable is labelled for what it is
+  const jacketless = (se: SegmentEnd): boolean => {
+    const wire = findWire(db, se.def);
+    return wire !== undefined && !stockJacketed(wire);
+  };
   const stripOf = (se: SegmentEnd): string => {
-    const onBoard = end.terminations.some((t) => t.kind === 'pcba' && t.landings.some((l) => l.segment === se.segment && l.segEnd === se.end));
-    const name = se.segment === trunkId ? 'trunk' : `${(se.role ?? se.segment).replace(/\s*\(.*$/, '')}, ${onBoard ? 'board end' : 'plug end'}`;
-    return `<div class="cs-figwrap"><div class="cs-figwrap__cap">Strip — ${escapeHtml(name)} <span class="cs-meta">${escapeHtml(se.stock)}</span></div>${stripFigure(se, cableSide)}</div>`;
+    const name = se.segment === trunkId ? 'trunk' : `${(se.role ?? se.segment).replace(/\s*\(.*$/, '')}, ${runEndName(se, end, other, design)}`;
+    return `<div class="cs-figwrap"><div class="cs-figwrap__cap">Strip — ${escapeHtml(name)} <span class="cs-meta">${escapeHtml(se.stock)}</span></div>${stripFigure(se, cableSide, jacketless(se) ? 'wires' : 'jacket')}</div>`;
   };
   const trunkStrips = end.segmentEnds.filter((se) => se.segment === trunkId).map(stripOf).join('');
   const otherStrips = end.segmentEnds.filter((se) => se.segment !== trunkId).map(stripOf).join('');
   const before = endSteps(end, db, other);
   // the strip sits at its natural width, anchored to the left; the right column carries what belongs beside it, and when
   // there is nothing to put there the strip takes the row at a larger, still capped, size (cs-ld1m)
-  const beside = `${block('Before soldering', stepsHtml(before))}${bridgesHtml(end)}${componentsHtml(end)}${otherStrips}`;
-  parts.push(`<div class="cs-cols cs-endtop<!--solo-->" data-endtop><div class="cs-endtop__strip">${trunkStrips}</div><div>${block('Before soldering', stepsHtml(before))}${bridgesHtml(end)}${componentsHtml(end)}<!--side-->${otherStrips}</div></div>`);
+  const beforeTitle = endSolderless(end, db) ? 'Before terminating' : 'Before soldering';
+  const beside = `${block(beforeTitle, stepsHtml(before))}${bridgesHtml(end)}${componentsHtml(end)}${otherStrips}`;
+  parts.push(`<div class="cs-cols cs-endtop<!--solo-->" data-endtop><div class="cs-endtop__strip">${trunkStrips}</div><div>${block(beforeTitle, stepsHtml(before))}${bridgesHtml(end)}${componentsHtml(end)}<!--side-->${otherStrips}</div></div>`);
   const colsAt = parts.length - 1;
   const pinned: Landing[] = [];
 
@@ -546,21 +622,33 @@ export function benchSheetBody(design: CableDesign, db: Db, options: BenchSheetO
   const covered = new Set(supplied.flatMap((s) => [...s.covers]));
 
   const pages: { title: string; html: string }[] = [];
+  const preppedBundles = new Set<string>();
   const prep = design.instances.segments
     .filter((segment) => segment.id === trunkId || !covered.has(segment.id))
     .map((segment) => {
       const wire = findWire(db, segment.def);
       if (wire === undefined) return '';
+      if (isLooseStock(wire)) {
+        // a loose bundle's wires are cut whole, across its runs: one block for the bundle, not one a run
+        if (preppedBundles.has(wire.id)) return '';
+        preppedBundles.add(wire.id);
+        const soldered = design.instances.segments.some((s) => s.def === wire.id && segmentSoldered(bench, design, db, s.id));
+        const twisted = looseTwistNames(looseCutRows(atVariation(design, db, header), db, covered), wire.id);
+        return block(`Prep — wires (${wire.label.replace(/\s*\([^)]*\)\s*$/, '')})`, stepsHtml(prepSteps(wire, false, db, { soldered, ...(twisted.length === 0 ? {} : { twisted }) })));
+      }
       const title = `Prep — ${segment.id === trunkId ? 'trunk' : (segment.role ?? segment.id).replace(/\s*\(.*$/, '')} (${wire.label.replace(/\s*\([^)]*\)\s*$/, '')})`;
-      return block(title, stepsHtml(prepSteps(wire, stockScreens(wire).mass, db)));
+      return block(title, stepsHtml(prepSteps(wire, stockScreens(wire).mass, db, { soldered: segmentSoldered(bench, design, db, segment.id) })));
     })
     .join('');
+  // the soldering step belongs on a sheet that solders something: an all-crimp build has none
+  const solder = buildSoldered(bench, design, db) ? block('Solder', stepsHtml([solderStep(db)])) : '';
   const kit = [
     block('Sub-assemblies — build each to its own sheet first', subassembliesHtml(design, db)),
     block('Parts to pull', pullList(bom)),
     block('Tools', toolsHtml(design, db)),
     block(supplied.length > 0 ? 'Cut and stock' : 'Cut', cutList(design, db, header, supplied)),
-    `<div class="cs-cols">${prep}${block('Solder', stepsHtml([solderStep(db)]))}</div>`,
+    block('Cut wires', wireCutList(design, db, header, supplied)),
+    `<div class="cs-cols">${prep}${solder}</div>`,
   ].join('');
   const errors = validateDesign(design, db).filter((issue) => issue.severity === 'error');
   const validation =

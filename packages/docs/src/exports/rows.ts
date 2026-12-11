@@ -8,11 +8,12 @@
  * exporter adds columns of its own).
  */
 
-import { designCavities, findConnector, findWire, inScope, type CableDesign, type Db } from '@wirehub/model';
+import { designCavities, findConnector, findWire, inScope, isLooseStock, type CableDesign, type Db } from '@wirehub/model';
 
 import { deriveBench, stockElements, type Landing } from '../bench/model.ts';
 import { benchOptions, type BuildSheetOptions } from '../build-sheet.ts';
-import { deriveBomSheet, BOM_SECTIONS } from '../bom-sheet.ts';
+import { deriveBomSheet, designAtTrunkLength, BOM_SECTIONS } from '../bom-sheet.ts';
+import { looseCoveringRows, looseCutRows } from '../loose.ts';
 import { costLineOf } from '../cost.ts';
 import { massGapCount, type LineMass } from '../mass.ts';
 import { sheetHeader } from '../bench/header.ts';
@@ -131,7 +132,10 @@ export function wireListTable(design: CableDesign, db: Db): Table {
     const row = (element: string, kind: string, colour: string, notes: string): (string | number)[] => {
       const a = landingText(landings.get(`${segment.id}|a|${element}`));
       const b = landingText(landings.get(`${segment.id}|b|${element}`));
-      return [segment.id, wire.partNumber ?? '', wire.label, element, kind, colour, a[0], a[1], b[0], b[1], segment.lengthMm ?? '', notes];
+      // a loose bundle's conductor is a wire of its own: the stock it is cut from, when the bundle names one
+      const cutFrom = isLooseStock(wire) ? wire.cutFrom?.[element] : undefined;
+      const stock = cutFrom === undefined ? wire : (findWire(db, cutFrom) ?? wire);
+      return [segment.id, isLooseStock(wire) && stock === wire ? '' : (stock.partNumber ?? ''), stock.label, element, kind, colour, a[0], a[1], b[0], b[1], segment.lengthMm ?? '', notes];
     };
     for (const element of stockElements(wire)) {
       if (!inScope(segment, element.path)) continue;
@@ -158,6 +162,12 @@ export function wireListTable(design: CableDesign, db: Db): Table {
  * ------------------------------------------------------------------ */
 
 export const CUT_LIST_HEADERS = ['stock_part_number', 'stock', 'piece', 'length_mm', 'length_in', 'quantity', 'variation_pn', 'segments'] as const;
+/**
+ * A last column the cut list gains when the design has a pair twisted by hand in a loose bundle:
+ * the element path of the pair's group on its two wires, empty on every other row. A design
+ * without one keeps the columns above, so its file is the bytes it always was.
+ */
+export const CUT_LIST_PAIR_HEADER = 'pair';
 
 const MM_PER_INCH = 25.4;
 
@@ -178,12 +188,46 @@ export function cutListTable(design: CableDesign, db: Db, options: ExportOptions
   });
   const trunk = trunkSegment(design, db);
   const covered = new Set(suppliedEnds(design, db).flatMap((s) => [...s.covers]));
-  interface Fold { key: string; cells: (string | number)[]; quantity: number; segments: string[] }
+  interface Fold { key: string; cells: (string | number)[]; quantity: number; segments: string[]; pair?: string }
   const folds = new Map<string, Fold>();
   const runIds = runSegmentIds(design, db);
+  // a loose bundle: a row for each wire, cut from end to end, and for each run's covering; equal pieces fold
+  const variants =
+    trunk !== undefined && header.variation !== undefined
+      ? [{ pn: header.variation.pn, at: designAtTrunkLength(design, trunk.id, header.variation.mm) }]
+      : trunk !== undefined && isLooseStock(findWire(db, trunk.def)) && header.variations.length > 0
+        ? header.variations.map((v) => ({ pn: v.pn, at: designAtTrunkLength(design, trunk.id, v.mm) }))
+        : [{ pn: '', at: design }];
+  for (const variant of variants) {
+    const pieces = [
+      ...looseCutRows(variant.at, db, covered).map((row) => ({ ...row, piece: `${row.name}: ${row.from} to ${row.to}` })),
+      ...looseCoveringRows(variant.at, db, covered).map((row) => {
+        const segment = design.instances.segments.find((s) => s.id === row.segment);
+        return { ...row, piece: `${row.name.toLowerCase()}, ${segment?.id === trunk?.id ? 'trunk' : (segment?.role ?? row.segment).replace(/\s*\(.*$/, '')}` };
+      }),
+    ];
+    for (const row of pieces) {
+      const mm = row.cut.lengthMm;
+      const key = [row.cut.stock ?? `${row.cut.bundle}/${row.cut.element}`, row.piece, mm ?? '', variant.pn].join('|');
+      const found = folds.get(key);
+      if (found !== undefined) {
+        found.quantity += 1;
+        found.segments.push(...row.cut.segments);
+        continue;
+      }
+      folds.set(key, {
+        key,
+        quantity: 1,
+        ...(row.cut.pair === undefined ? {} : { pair: row.cut.pair }),
+        segments: [...row.cut.segments],
+        cells: [row.stockPartNumber ?? '', row.stock, row.piece, mm === undefined ? '' : Math.round(mm * 10) / 10, mm === undefined ? '' : Number(num(mm / MM_PER_INCH, 1))],
+      });
+    }
+  }
   for (const segment of design.instances.segments) {
     if (covered.has(segment.id) || runIds.has(segment.id)) continue;
     const wire = findWire(db, segment.def);
+    if (isLooseStock(wire)) continue;
     const isTrunk = segment.id === trunk?.id;
     const runs = runsOfTrunk(design, db, segment.id);
     const piece = isTrunk ? 'trunk' : (segment.role ?? segment.id).replace(/\s*\(.*$/, '');
@@ -217,10 +261,11 @@ export function cutListTable(design: CableDesign, db: Db, options: ExportOptions
     }
   }
   const sorted = [...folds.values()].sort((a, b) => compareStrings(a.key, b.key));
+  const paired = sorted.some((f) => f.pair !== undefined);
   return {
     name: 'Cut list',
-    headers: CUT_LIST_HEADERS,
-    rows: sorted.map((f) => [...f.cells, f.quantity, f.key.split('|')[3] as string, f.segments.join(' ')]),
+    headers: paired ? [...CUT_LIST_HEADERS, CUT_LIST_PAIR_HEADER] : CUT_LIST_HEADERS,
+    rows: sorted.map((f) => [...f.cells, f.quantity, f.key.split('|')[3] as string, f.segments.join(' '), ...(paired ? [f.pair ?? ''] : [])]),
   };
 }
 

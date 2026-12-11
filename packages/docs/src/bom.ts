@@ -48,8 +48,11 @@ import {
   placedDesign,
   validateDesign,
   wireEndsOf,
+  resolveElementPath,
+  awgOfMm2,
   type CableDesign,
   type Db,
+  type Element,
   type Issue,
   type PartFold,
   type Uom,
@@ -144,6 +147,13 @@ export interface BomLine {
    * design's own roll-up.
    */
   subassembly?: { design: string; rev?: number };
+  /**
+   * A line of a loose bundle (`WireDefinition.build` `loose`): one wire, or the covering, pulled
+   * for it. One piece whose length is the sum of every cut from that stock (`cuts` of them).
+   * `named` is false when the bundle names no stock for the element: the line then describes the
+   * element itself and carries no part number.
+   */
+  loose?: { kind: 'wire' | 'covering'; bundle: string; element: string; cuts: number; named: boolean };
 }
 
 /** How the BOM treats sub-assemblies, and whether identical parts share a line. */
@@ -390,10 +400,40 @@ export function deriveBom(design: CableDesign, db: Db, options: BomOptions = {})
   const connectorOf = (id: string) => design.instances.connectors.find((c) => c.id === id)!;
   const pcbaOf = (id: string) => design.instances.pcbas.find((c) => c.id === id)!;
 
+  // a loose bundle's wire or covering: the stock it is cut from, or the element's own description
+  const looseLine = (fold: PartFold, loose: NonNullable<PartFold['loose']>): LineFields => {
+    const bundle = findWire(db, loose.bundle);
+    const stock = loose.named ? findWire(db, fold.def) : undefined;
+    const bundleName = bundle === undefined ? loose.bundle : wireDisplayName(db, loose.bundle);
+    if (loose.named && stock === undefined) gaps.push(`wire '${bundleName}': '${loose.element}' is cut from '${fold.def}', which is not in the catalog`);
+    else if (!loose.named) gaps.push(`wire '${bundleName}': no stock is named for '${loose.element}' (cutFrom), so it is listed without a part number`);
+    else if (stock?.partNumber === undefined) gaps.push(`wire '${wireDisplayName(db, fold.def)}': the definition carries no part number`);
+    const unlengthed = fold.instances.filter((id) => segmentOf(id)?.lengthMm === undefined);
+    if (fold.cutMm === undefined) gaps.push(`${unlengthed.map((id) => `segment ${id}`).join(', ')}: no length recorded, so the ${loose.kind === 'wire' ? 'wire' : 'covering'} cut from ${loose.named ? wireDisplayName(db, fold.def) : bundleName} has no total`);
+    const length = fold.cutMm === undefined ? undefined : lengthFromMm(fold.cutMm);
+    const element = bundle === undefined ? undefined : resolveElementPath(bundle.structure, loose.element);
+    const label = loose.named ? (stock === undefined ? fold.def : wireDisplayName(db, fold.def)) : looseElementText(element, loose.element, loose.kind);
+    return {
+      key: fold.key,
+      category: 'wire',
+      unit: 'ea',
+      ref: fold.def,
+      label,
+      ...(stock?.partNumber === undefined ? {} : { partNumber: stock.partNumber }),
+      value: length?.text ?? 'length not specified',
+      location: bundleName,
+      detail: facts([loose.kind === 'wire' ? `${fold.loose!.cuts} ${fold.loose!.cuts === 1 ? 'cut' : 'cuts'}` : `${fold.loose!.cuts} ${fold.loose!.cuts === 1 ? 'piece' : 'pieces'}, cut to each run`]),
+      ...(length === undefined ? {} : { length }),
+      ...(stock?.src === undefined ? {} : { src: stock.src }),
+      loose,
+    };
+  };
+
   const lineOf = (fold: PartFold): LineFields => {
     const first = fold.instances[0]!;
     switch (fold.category) {
       case 'wire': {
+        if (fold.loose !== undefined) return looseLine(fold, fold.loose);
         let runText: string | undefined;
         for (const id of fold.instances) {
           const instance = segmentOf(id);
@@ -713,7 +753,8 @@ const GROUPED: ReadonlySet<BomCategory> = new Set(['wire', 'connector', 'shell',
 
 /** What makes two lines one part: the definition, its number and value; for stock, its cut length too. */
 function partIdentity(line: BomLine): string {
-  return [line.category, line.ref, line.partNumber ?? '', line.value ?? '', line.category === 'wire' ? String(line.length?.mm ?? '') : ''].join('|');
+  // a loose bundle's line is a total, never merged with a cut of the same stock
+  return [line.category, line.ref, line.partNumber ?? '', line.value ?? '', line.category === 'wire' ? String(line.length?.mm ?? '') : '', ...(line.loose === undefined ? [] : [line.key])].join('|');
 }
 
 /**
@@ -851,6 +892,20 @@ function deriveAssemblies(design: CableDesign, db: Db): BomAssembly[] {
 
   out.sort(byKeys<BomAssembly>((assembly) => assembly.key));
   return out;
+}
+
+/**
+ * A loose bundle's element in words, for a line with no stock named: `20 AWG wire, red`,
+ * `Sleeve, PET braid, Ø 8 mm`. The gauge is the nearest AWG to the conductor's area.
+ */
+export function looseElementText(element: Element | undefined, path: string, kind: 'wire' | 'covering'): string {
+  if (element?.kind === 'conductor') {
+    return [element.areaMm2 === undefined ? 'Wire' : `${awgOfMm2(element.areaMm2)} AWG wire`, element.color ?? element.label ?? path].join(', ');
+  }
+  if (element?.kind === 'insulation') {
+    return [element.label ?? 'Covering', element.material, element.odMm === undefined ? undefined : `Ø ${element.odMm} mm`].filter((part) => part !== undefined && part !== '').join(', ');
+  }
+  return kind === 'wire' ? `Wire ${path}` : `Covering ${path}`;
 }
 
 /** Human label for a category, for renderers that group by it. */

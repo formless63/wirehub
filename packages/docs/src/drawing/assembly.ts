@@ -1054,7 +1054,8 @@ function layoutAssembly(drawing: Drawing, design: CableDesign, db: Db, size: { w
       s.box(xA + 8, dimRight - 8, dimY - 4, dimY);
       s.box(textX - textW / 2, textX + textW / 2, dimY - 4 - lengths.length * 11, dimY - 4);
     }
-    const cableRow = bom.get('CABLE');
+    // a loose bundle has no cable line: the run is balloned for its loom
+    const cableRow = bom.get('CABLE') ?? bom.get('LOOM');
     if (cableRow !== undefined) {
       // under the cable where nothing else is (the leads hang under it too): with its words, else the
       // balloon alone, else (a crowded band) none — the BOM names the cable
