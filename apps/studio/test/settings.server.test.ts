@@ -164,6 +164,19 @@ describe('branding settings', () => {
     expect(cleared.body).not.toHaveProperty('labelQr');
   });
 
+  it('keeps the twisted pairs switch, and refuses what is not true or false', async () => {
+    const { deps: d } = deps();
+    const tag = (await get(d)).headers!.ETag!;
+    const saved = await put(d, { twistedPairs: true }, tag);
+    expect(saved.status, JSON.stringify(saved.body)).toBe(200);
+    expect(saved.body).toMatchObject({ twistedPairs: true });
+    const next = (await get(d)).headers!.ETag!;
+    expect((await put(d, { twistedPairs: 'on' }, next)).status).toBe(400);
+    const cleared = await put(d, { twistedPairs: false }, next);
+    expect(cleared.status).toBe(200);
+    expect(cleared.body).not.toHaveProperty('twistedPairs');
+  });
+
   it('keeps the tape label layout and printer, and the hub\'s own label templates in its art (cs-gqbj)', async () => {
     const { deps: d } = deps();
     const tag = (await get(d)).headers!.ETag!;

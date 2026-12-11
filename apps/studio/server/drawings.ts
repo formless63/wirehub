@@ -220,7 +220,7 @@ export function readDrawingMeta(value: unknown): { ok: true; meta: DrawingMeta }
   const problems: string[] = [];
   const meta: DrawingMeta = {};
   for (const key of Object.keys(input)) {
-    if (![...TEXT_FIELDS, 'lengths', 'materials', 'remarks', 'cutaway', 'cutawayOnSheet', 'assembly', 'sheet', 'test'].includes(key)) problems.push(`'${key}' is not a drawing field.`);
+    if (![...TEXT_FIELDS, 'lengths', 'materials', 'remarks', 'cutaway', 'cutawayOnSheet', 'twistedPairs', 'assembly', 'sheet', 'test'].includes(key)) problems.push(`'${key}' is not a drawing field.`);
   }
   if (input.cutaway !== undefined) {
     if (input.cutaway !== 'art' && input.cutaway !== 'drawn') problems.push("cutaway must be 'art' or 'drawn'.");
@@ -230,6 +230,11 @@ export function readDrawingMeta(value: unknown): { ok: true; meta: DrawingMeta }
   if (input.cutawayOnSheet !== undefined) {
     if (typeof input.cutawayOnSheet !== 'boolean') problems.push('cutawayOnSheet must be true or false.');
     else if (input.cutawayOnSheet) meta.cutawayOnSheet = true;
+  }
+  // twisted pairs marked on this design's documents: on or off here, else the hub's setting
+  if (input.twistedPairs !== undefined) {
+    if (input.twistedPairs !== 'on' && input.twistedPairs !== 'off') problems.push("twistedPairs must be 'on' or 'off'.");
+    else meta.twistedPairs = input.twistedPairs;
   }
   // the assembly illustration: on the drawing when it fits (auto), on a sheet of its own, or off
   if (input.assembly !== undefined) {

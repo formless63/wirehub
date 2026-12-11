@@ -39,6 +39,7 @@ randomness, no external resource (no `<image>` link, no `<foreignObject>`, no we
 | Overall shield | a heavier, longer-dashed track (keyed only when the sheet has one) |
 | Drain | a dash-dot track in bare-copper brown |
 | Coax, shielded core | its centre and shield tracks bracketed and labelled as one group |
+| Twisted pair | its two conductor tracks bracketed and labelled as one group, as every group of the stock is. With twisted pairs marked (`RenderOptions.twistedPairs`, off unless asked) a **twist mark** is drawn across the two tracks as well: a narrow figure of eight, one lobe round each track, at one x for every pair of the band and clear of the track labels where the band has the room. A pair whose two conductors are not on neighbouring tracks (one folded away or out of a leg's scope, a screen drawn between them) gets no mark |
 | Pigtail | a bracket gathering the member tracks at the band end and one lead to its landing |
 | Joint | a thin orthogonal **edge** between two ports, with a **filled dot** on each terminal at least one joint lands on (heavier when three or more share it) |
 | Deliberate cut end | a small cut glyph (an NC fate or a floating end a design note explains), with a footnote number |

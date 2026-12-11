@@ -19,7 +19,7 @@ import { spell } from '@wirehub/model';
 import type { CableDesign, Db } from '@wirehub/model';
 
 import { escapeHtml } from '../text.ts';
-import { registeredTitleBlock } from './assets.ts';
+import { registeredTitleBlock, twistedPairsShown } from './assets.ts';
 import { assemblyInBand, assemblyMarkup } from './assembly.ts';
 import { cutawayFor } from './cutaway.ts';
 import { brandFontFaces, brandStack, brandWidth, markingFontFace } from './brand-font.ts';
@@ -173,6 +173,53 @@ const DASH: Readonly<Record<WireRow['line'], string>> = {
   shielded: '12.15 3.04',
   plain: '3 3',
 };
+
+/** How far along a pair's lines its twist mark sits, pt from the lines' start. */
+const PAIR_MARK_INSET = 14;
+
+/**
+ * The twist mark of a twisted pair: a narrow figure of eight across the pair's two lines (at `y1`
+ * and `y2`), one lobe round each, crossing midway between them.
+ */
+function pairMark(x: number, y1: number, y2: number): string {
+  const mid = (y1 + y2) / 2;
+  const w = 3.2;
+  const over = 2.4;
+  const k = (y2 - y1) / 4;
+  const top = y1 - over;
+  const bottom = y2 + over;
+  const d = [
+    `M${n(x)} ${n(mid)}`,
+    `C${n(x + w)} ${n(mid - k)} ${n(x + w)} ${n(top)} ${n(x)} ${n(top)}`,
+    `C${n(x - w)} ${n(top)} ${n(x - w)} ${n(mid - k)} ${n(x)} ${n(mid)}`,
+    `C${n(x + w)} ${n(mid + k)} ${n(x + w)} ${n(bottom)} ${n(x)} ${n(bottom)}`,
+    `C${n(x - w)} ${n(bottom)} ${n(x - w)} ${n(mid + k)} ${n(x)} ${n(mid)}Z`,
+  ].join('');
+  return `<path class="ra-pair" d="${d}" fill="none" stroke="#000" stroke-width="0.6"/>`;
+}
+
+/**
+ * The twist marks of a table's rows (`WireRow.pair`): one for each two rows next to each other that
+ * name the same pair, `yOf` giving a row's line.
+ */
+function pairMarks(rows: readonly WireRow[], yOf: (index: number) => number, lineStart: number): string[] {
+  const out: string[] = [];
+  rows.forEach((row, i) => {
+    const next = rows[i + 1];
+    if (row.pair === undefined || next?.pair !== row.pair) return;
+    out.push(pairMark(lineStart + PAIR_MARK_INSET, yOf(i), yOf(i + 1)));
+  });
+  return out;
+}
+
+/**
+ * The sidecar the sheet is derived from, with the hub's twisted pair setting filled in where the
+ * design has none of its own (`twistedPairsShown`). With neither set the sidecar is used as it is.
+ */
+function pairedMeta(meta: DrawingMeta | undefined): DrawingMeta | undefined {
+  if (meta?.twistedPairs !== undefined || !twistedPairsShown(meta)) return meta;
+  return { ...meta, twistedPairs: 'on' };
+}
 
 /* ------------------------------------------------------------------ *
  * The composition's box (pt): everything the sheet draws sits inside it; the
@@ -1074,6 +1121,7 @@ function wireTable(drawing: Drawing, top: number, limit: number): string {
     out.push(text(cols.rightX, y + 3.4, row.right, 10, { fit: Math.max(40, end - cols.rightX), mono: true, ...flag('right') }));
   };
   drawing.rows.forEach((row, i) => rowSvg(row, start + i * pitch, c, trunkLimit));
+  out.push(...pairMarks(drawing.rows, (i) => start + i * pitch, c.lineStart));
   if (leads.length > 0) {
     const { left } = rowWidths(leads.flatMap((lead) => lead.rows));
     const x0 = limit - block;
@@ -1085,10 +1133,12 @@ function wireTable(drawing: Drawing, top: number, limit: number): string {
       out.push(`<g class="ra-lead-rows" data-segment="${esc(lead.segment)}">`);
       out.push(text(x0, start + at * pitch + 3, leadHeading(lead), 8, { bold: true, fit: block }));
       at += 1;
+      const firstRow = at;
       for (const row of lead.rows) {
         rowSvg(row, start + at * pitch, cols, limit);
         at += 1;
       }
+      out.push(...pairMarks(lead.rows, (i) => start + (firstRow + i) * pitch, cols.lineStart));
       out.push('</g>');
     }
   }
@@ -1387,7 +1437,7 @@ export const ASSEMBLY_SCALE = { min: 0.4, max: 1 } as const;
  * sidecar's `assembly` turns it off (`off`) or always gives it its own sheet (`sheet`).
  */
 export function drawingSheetsSvg(design: CableDesign, db: Db, options: DrawingSheetOptions = {}): string[] {
-  const drawing = deriveDrawing(design, db, options.meta);
+  const drawing = deriveDrawing(design, db, pairedMeta(options.meta));
   const svgOptions: DrawingSvgOptions = {
     ...options,
     ...(options.state === undefined && options.meta?.sheet?.status !== undefined ? { state: options.meta.sheet.status } : {}),
@@ -1450,7 +1500,7 @@ export function drawingSheetsSvg(design: CableDesign, db: Db, options: DrawingSh
 export function renderDrawingSheet(design: CableDesign, db: Db, options: DrawingSheetOptions = {}): string {
   const sheets = drawingSheetsSvg(design, db, options);
   if (options.fragment === true) return sheets[Math.min(Math.max(1, options.page ?? 1), sheets.length) - 1]!;
-  const drawing = deriveDrawing(design, db, options.meta);
+  const drawing = deriveDrawing(design, db, pairedMeta(options.meta));
   const svgOptions: DrawingSvgOptions = {
     ...options,
     ...(options.state === undefined && options.meta?.sheet?.status !== undefined ? { state: options.meta.sheet.status } : {}),
@@ -1755,6 +1805,7 @@ function pinMapSvg(drawing: Drawing, m: MapLayout, first: number, pitch: number,
     out.push(text(cols.rightX, y + 3.4, row.right, 10, { fit: Math.max(40, end - cols.rightX), mono: true, ...flag('right') }));
   };
   drawing.rows.forEach((row, i) => rowSvg(row, first + i * pitch, m, m.rightX + endpointWidths(drawing, cap).right + 2));
+  out.push(...pairMarks(drawing.rows, (i) => first + i * pitch, m.lineStart));
   const leads = drawing.leads ?? [];
   if (leads.length > 0) {
     const { left } = rowWidths(leads.flatMap((lead) => lead.rows));
@@ -1765,10 +1816,12 @@ function pinMapSvg(drawing: Drawing, m: MapLayout, first: number, pitch: number,
       out.push(`<g class="ra-lead-rows" data-segment="${esc(lead.segment)}">`);
       out.push(text(m.leadsX, first + at * pitch + 3, leadHeading(lead), 8, { bold: true, fit: m.leadsRight - m.leadsX }));
       at += 1;
+      const firstRow = at;
       for (const row of lead.rows) {
         rowSvg(row, first + at * pitch, cols, m.leadsRight);
         at += 1;
       }
+      out.push(...pairMarks(lead.rows, (i) => first + (firstRow + i) * pitch, cols.lineStart));
       out.push('</g>');
     }
   }

@@ -197,6 +197,25 @@ smaller. The BOM gives every connector instance and every board its own line ("P
 board behind one plug); only a connector that is the board's own footprint, with no instance, is
 part of the board's line.
 
+**Twisted pairs.** A stock says which of its cores are twisted together: a `twisted-pair` group
+with two insulated conductors (`stockShape`). The documents mark them when asked, and not
+otherwise. The choice is the design's (`DrawingMeta.twistedPairs`, `on` or `off`, "Twisted pairs"
+in the drawing form), else the hub's default (`twistedPairs` in the branding record, Settings >
+Documents), else off (`twistedPairsShown`). When on:
+
+- the wire table joins the pair's two rows with one **twist mark**, a narrow figure of eight with
+  one lobe round each row's line, near the start of the lines and clear of the colour names. The
+  two rows are always next to each other, because the table lists a stock's cores in the order of
+  its structure. A pair with a conductor that lands nowhere is not marked, and neither is a group
+  of more or fewer than two conductors. A separate lead's own rows are marked the same way;
+- the schematic draws the same mark across the pair's two tracks (`specs/schematic.md`);
+- the build sheet names the pairs under the prep steps of each piece of stock that carries them
+  whole: "Twisted pairs: White and Blue (Pair 1); White and Orange (Pair 2)."
+
+Nothing is authored and nothing in the model changes: the mark is presentation of a fact the stock
+already holds. A released revision's sheet follows the setting in force when it is drawn, as it
+follows the hub's paper and title block.
+
 **Separate leads.** The sheet is drawn about one trunk (the segment with the most cores). A further
 segment that continues a trunk conductor (a whip behind a board, a breakout leg) is drawn through
 that conductor's row. A segment that none of the trunk's conductors reach, such as a 3.5 mm audio

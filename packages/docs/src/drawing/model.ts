@@ -137,6 +137,13 @@ export interface DrawingMeta {
    */
   cutawayOnSheet?: true;
   /**
+   * Mark twisted pairs: the two conductors of a stock's `twisted-pair` group joined by a twist mark
+   * in the wire table and on the schematic, and named as a pair in the build sheet's prep. `on` or
+   * `off` for this design; absent takes the hub's setting (`TitleBlockText.twistedPairs`), which is
+   * off unless set (`twistedPairsShown`).
+   */
+  twistedPairs?: 'on' | 'off';
+  /**
    * How the build sheet, BOM and continuity spec print for this design
    * — kept here because this sidecar is already the
    * per-design home of title-block facts. The drawing sheet ignores it.
@@ -294,6 +301,12 @@ export interface WireRow {
    * instance that is gone): printed as an error endpoint, never as NC.
    */
   errors?: ('left' | 'right')[];
+  /**
+   * The stock's twisted-pair group this conductor belongs to (its element path), set on both rows of
+   * a pair when twisted pairs are marked (`DrawingMeta.twistedPairs`) and both conductors land
+   * somewhere: the two rows are next to each other and the renderer joins them with a twist mark.
+   */
+  pair?: string;
 }
 
 /**
@@ -485,10 +498,30 @@ interface Core {
   shielded: boolean;
   /** inside a `coax` group: a 75 Ω line */
   coax: boolean;
+  /** the path of the `twisted-pair` group it is a direct member of */
+  pair?: string;
 }
 
 interface Shield {
   path: string;
+}
+
+/**
+ * The rows with each twisted pair marked: `pair` on the two rows of a `twisted-pair` group when the
+ * group has exactly two conductors, their rows are next to each other and both land somewhere (a
+ * pair with an unused conductor is not marked: there is nothing to twist it with on the sheet).
+ */
+function withPairs(rows: WireRow[], cores: readonly Core[]): WireRow[] {
+  const landed = (row: WireRow): boolean => [row.left, row.right].some((end) => end !== '' && end !== 'NC');
+  const marked = new Set<number>();
+  cores.forEach((core, i) => {
+    const next = cores[i + 1];
+    if (core.pair === undefined || next?.pair !== core.pair) return;
+    if (cores.filter((c) => c.pair === core.pair).length !== 2) return;
+    if (!landed(rows[i]!) || !landed(rows[i + 1]!)) return;
+    marked.add(i).add(i + 1);
+  });
+  return rows.map((row, i) => (marked.has(i) ? { ...row, pair: cores[i]!.pair as string } : row));
 }
 
 /** Signal conductors (not drains) and every shield/drain, in structure order. */
@@ -496,12 +529,12 @@ function walkStructure(root: Element): { cores: Core[]; grounds: Shield[]; overa
   const cores: Core[] = [];
   const grounds: Shield[] = [];
   let overall: OverallScreen | undefined;
-  const visit = (element: Element, prefix: string, shielded: boolean, coax: boolean): void => {
+  const visit = (element: Element, prefix: string, shielded: boolean, coax: boolean, pair?: string): void => {
     const path = prefix === '' ? element.id : `${prefix}.${element.id}`;
     switch (element.kind) {
       case 'conductor':
         if (element.bare === true) grounds.push({ path });
-        else cores.push({ path, element, shielded, coax });
+        else cores.push({ path, element, shielded, coax, ...(pair === undefined ? {} : { pair }) });
         return;
       case 'shield':
         grounds.push({ path });
@@ -512,7 +545,7 @@ function walkStructure(root: Element): { cores: Core[]; grounds: Shield[]; overa
         return;
       case 'group': {
         const inner = shielded || element.role === 'coax' || element.role === 'shielded-core';
-        for (const child of element.children) visit(child, path, inner, coax || element.role === 'coax');
+        for (const child of element.children) visit(child, path, inner, coax || element.role === 'coax', element.role === 'twisted-pair' ? path : undefined);
       }
     }
   };
@@ -1081,7 +1114,8 @@ export function deriveDrawing(design: CableDesign, db: Db, meta: DrawingMeta = {
   };
   const landed = coreReach.map((r) => ({ a: split(r.a, 'a'), b: split(r.b, 'b') }));
 
-  const rows: WireRow[] = coreReach.map(({ core }, index) => {
+  const pairsShown = meta.twistedPairs === 'on';
+  const plainRows: WireRow[] = coreReach.map(({ core }, index) => {
     const colorWord = core.element.color ?? '';
     const ends = landed[index]!;
     const left = describe(ends.a.primary, 'a', corePads[index]?.a, false, brokenEnds.get(endKey(core.path, 'a')));
@@ -1095,6 +1129,7 @@ export function deriveDrawing(design: CableDesign, db: Db, meta: DrawingMeta = {
       ...errorSides(left, right),
     };
   });
+  const rows = pairsShown ? withPairs(plainRows, coreReach.map((r) => r.core)) : plainRows;
   // "Yellow also reaches P2 pins 4, 5 and 9 (ground) through the “S” pad."
   const reachRemarks: Remark[] = [];
   rows.forEach((row, index) => {
@@ -1126,8 +1161,8 @@ export function deriveDrawing(design: CableDesign, db: Db, meta: DrawingMeta = {
       return [...(live.length > 0 ? live : own)].sort((x, y) => comparePins(x.pin, y.pin))[0]!;
     });
   const leadLanded = separate.map((lead) => lead.cores.map((c) => ({ a: firstPerPort(c.a), b: firstPerPort(c.b) })));
-  const leadRows: WireRow[][] = separate.map((lead, l) =>
-    lead.cores.map(({ core, pads }, index) => {
+  const leadRows: WireRow[][] = separate.map((lead, l) => {
+    const plain = lead.cores.map(({ core, pads }, index): WireRow => {
       const colorWord = core.element.color ?? '';
       const ends = leadLanded[l]![index]!;
       const at = (end: Side): string | undefined => brokenEnds.get(`${lead.segment.id}:${core.path}@${end}`);
@@ -1141,8 +1176,9 @@ export function deriveDrawing(design: CableDesign, db: Db, meta: DrawingMeta = {
         right,
         ...errorSides(left, right),
       };
-    }),
-  );
+    });
+    return pairsShown ? withPairs(plain, lead.cores.map((c) => c.core)) : plain;
+  });
 
   /** what each of a port's pins is filled with: its conductor's colour, ground grey, or open */
   const pinStates = (port: DrawingPort, side: Side, ids: readonly string[]): Record<string, PinState> => {

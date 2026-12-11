@@ -22,7 +22,7 @@
  */
 
 import { deriveNets, type CableDesign, type Db } from '@wirehub/model';
-import { IconClipboard, IconTag, IconX } from '@tabler/icons-react';
+import { IconClipboard, IconInfinity, IconTag, IconX } from '@tabler/icons-react';
 import type { DepictionSource } from '@wirehub/render-svg';
 import {
   useCallback,
@@ -57,6 +57,12 @@ export interface SchematicPaneProps {
    */
   partLabels?: boolean;
   onTogglePartLabels?: () => void;
+  /**
+   * Whether twisted pairs start marked (a twist mark across each pair's two conductors); default
+   * `false`. The toolbar's "Twisted pairs" button turns the marks on and off for this view; what a
+   * printed schematic shows is the design's Drawing setting, else the hub's.
+   */
+  twistedPairs?: boolean;
 }
 
 const ZOOM_MIN = 0.05;
@@ -73,7 +79,9 @@ export function SchematicPane({
   depictions = false,
   partLabels = false,
   onTogglePartLabels,
+  twistedPairs = false,
 }: SchematicPaneProps): JSX.Element {
+  const [pairs, setPairs] = useState(twistedPairs);
   const [result, setResult] = useState<{ svg: string } | { error: string }>({ svg: '' });
   // the design the drawn sheet was rendered from: a trace is taken on what
   // is on screen, whose net ids the SVG carries
@@ -91,11 +99,11 @@ export function SchematicPane({
 
   useEffect(() => {
     const timer = setTimeout(() => {
-      setResult(renderPreview(design, db, depictions, partLabels));
+      setResult(renderPreview(design, db, depictions, partLabels, pairs));
       setDrawn({ design, db });
     }, debounceMs);
     return () => clearTimeout(timer);
-  }, [design, db, debounceMs, depictions, partLabels]);
+  }, [design, db, debounceMs, depictions, partLabels, pairs]);
 
   const fit = useCallback((): void => {
     const view = viewRef.current;
@@ -306,6 +314,16 @@ export function SchematicPane({
           onClick={onTogglePartLabels}
         >
           <IconTag size={13} />
+        </button>
+        <button
+          type="button"
+          className={classes('cs-schematic-btn', pairs && 'is-active')}
+          aria-pressed={pairs}
+          title={pairs ? 'Twisted pairs: each pair’s two conductors joined by a twist mark' : 'Twisted pairs: not marked'}
+          aria-label="Twisted pairs"
+          onClick={() => setPairs((on) => !on)}
+        >
+          <IconInfinity size={13} />
         </button>
         <button
           type="button"

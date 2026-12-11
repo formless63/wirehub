@@ -56,6 +56,7 @@ type Draft = Record<(typeof FIELDS)[number]['key'], string> & {
   labelTemplate: string;
   labelPrinter: string;
   labelQr: boolean;
+  twistedPairs: boolean;
   notes: [string, string, string];
   tolerances: [string, string][];
 };
@@ -78,6 +79,7 @@ const draftOf = (view: BrandingView | undefined): Draft => ({
   labelTemplate: view?.labelTemplate ?? '',
   labelPrinter: view?.labelPrinter ?? '',
   labelQr: view?.labelQr === true,
+  twistedPairs: view?.twistedPairs === true,
   labelQrUrl: view?.labelQrUrl ?? '',
   notes: [view?.notes?.[0] ?? '', view?.notes?.[1] ?? '', view?.notes?.[2] ?? ''],
   tolerances: DEFAULT_TOLERANCES.map((_, i) => [view?.tolerances?.[i]?.[0] ?? '', view?.tolerances?.[i]?.[1] ?? ''] as [string, string]),
@@ -322,6 +324,10 @@ export function SettingsRoute(): JSX.Element {
                 onValueChange={(value) => setDraft({ ...draft, labelPrinter: value === 'default' ? '' : value })}
                 options={[{ value: 'default', label: 'Any P-touch printer' }, ...LBX_PRINTERS.filter((p) => p.id !== 'generic').map((p) => ({ value: p.id, label: p.label }))]}
               />
+            </div>
+            <div className="settings-row">
+              <span className="settings-row-label"><span>Twisted pairs</span><HelpTip label="About Twisted pairs">On: the two conductors of a twisted pair are joined by a twist mark in the drawing's wire table and on the schematic, and the build sheet names each pair. A design can set its own under Drawing. Off: pairs are not marked.</HelpTip></span>
+              <Switch className="justify-self-start" aria-label="Twisted pairs" checked={draft.twistedPairs} disabled={readOnly} onCheckedChange={(on) => setDraft({ ...draft, twistedPairs: on })} label={draft.twistedPairs ? 'Marked' : 'Not marked'} />
             </div>
           <div className="settings-row is-top" role="group" aria-label="Drawing general note">
             <span className="settings-row-label pt-1"><span>Drawing general note</span><HelpTip label="About the general note">The three lines beside the tolerances in the title block; up to 24 characters each. Empty keeps the generic note.</HelpTip></span>

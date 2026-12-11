@@ -32,9 +32,11 @@ export function renderPreview(
   db: Db,
   depictions: boolean | DepictionSource,
   partLabels = false,
+  twistedPairs = false,
 ): { svg: string } | { error: string } {
   try {
-    return { svg: renderSchematic(design, db, { depictions, partLabels }) };
+    // the option is only passed when on, so a view that never asks draws exactly what it drew before
+    return { svg: renderSchematic(design, db, { depictions, partLabels, ...(twistedPairs ? { twistedPairs } : {}) }) };
   } catch (error) {
     return { error: (error as Error).message };
   }

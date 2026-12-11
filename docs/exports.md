@@ -73,6 +73,26 @@ column order.
   position, stock_part_number, length_mm`.
 - **Continuity:** below.
 
+## Twisted pairs
+
+A cable stock records which of its cores are twisted together. The documents can mark them:
+
+- the drawing's wire table joins the pair's two lines with a twist mark (a small figure of eight);
+- the schematic draws the same mark across the pair's two wires inside the cable;
+- the build sheet lists the pairs under the prep steps of each piece of stock, by colour:
+  "Twisted pairs: White and Blue (Pair 1); White and Orange (Pair 2)."
+
+A pair is marked only when both of its conductors are used. The marks are off until asked for:
+
+| Where | Setting |
+| --- | --- |
+| Every design | Settings > Documents, **Twisted pairs** |
+| One design | its Drawing details, **Twisted pairs**: Hub setting, Marked or Not marked |
+| The Schematic view | the **Twisted pairs** button in its toolbar, for that view only |
+
+Through the API the design's choice is `twistedPairs` (`"on"` or `"off"`) in its drawing details,
+and the hub's is `twistedPairs: true` in the branding settings.
+
 ## Wire labels
 
 A label is generated for each end of each wire run, never authored. The run's designation is

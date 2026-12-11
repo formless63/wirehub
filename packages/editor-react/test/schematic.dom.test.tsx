@@ -41,6 +41,23 @@ describe('<SchematicPane>', () => {
     expect(container.querySelector('.cs-schematic-zoom')?.textContent).toBe('100%');
   });
 
+  it('marks twisted pairs when its toolbar button is pressed, and not before', async () => {
+    vi.useFakeTimers();
+    const pairs = loadDesignFromDisk('dc-y-splitter');
+    const { container } = render(<SchematicPane design={pairs} db={db} debounceMs={10} />);
+    act(() => void vi.advanceTimersByTime(10));
+    expect(container.querySelector('.pair-twist')).toBeNull();
+    const button = screen.getByRole('button', { name: 'Twisted pairs' });
+    expect(button.getAttribute('aria-pressed')).toBe('false');
+    fireEvent.click(button);
+    act(() => void vi.advanceTimersByTime(10));
+    expect(button.getAttribute('aria-pressed')).toBe('true');
+    expect(container.querySelectorAll('.pair-twist').length).toBe(2);
+    fireEvent.click(button);
+    act(() => void vi.advanceTimersByTime(10));
+    expect(container.querySelector('.pair-twist')).toBeNull();
+  });
+
   it('pans on drag and zooms on wheel — the sheet carries the transform', async () => {
     vi.useFakeTimers();
     const { container } = render(<SchematicPane design={design} db={db} debounceMs={10} />);

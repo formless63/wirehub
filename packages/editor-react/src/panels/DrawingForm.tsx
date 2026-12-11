@@ -289,6 +289,12 @@ export function DrawingForm(props: DrawingFormProps): JSX.Element {
             onValueChange={(value) => set('cutawayOnSheet', value === 'on' ? true : undefined)}
             options={[{ value: 'off', label: 'Off' }, { value: 'on', label: 'On' }]} />
         </label>
+        <label className="cs-field" title="A twist mark joining the two conductors of a twisted pair in the wire table and on the schematic, and the pairs named in the build sheet. Hub setting: as Settings has it.">
+          <span>Twisted pairs</span>
+          <Select aria-label="Twisted pairs" value={meta.twistedPairs ?? 'hub'}
+            onValueChange={(value) => set('twistedPairs', value === 'on' || value === 'off' ? value : undefined)}
+            options={[{ value: 'hub', label: 'Hub setting' }, { value: 'on', label: 'Marked' }, { value: 'off', label: 'Not marked' }]} />
+        </label>
         <label className="cs-field" title="Stocks with no hand-drawn art always use the generated one.">
           <span>Cable illustration</span>
           <Select aria-label="Cable illustration" value={meta.cutaway ?? 'art'}

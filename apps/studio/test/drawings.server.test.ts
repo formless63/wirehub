@@ -116,6 +116,12 @@ describe('readDrawingMeta / readPhoto', () => {
     expect(readDrawingMeta({ cutaway: 'crayon' }).ok).toBe(false);
   });
 
+  it('keeps the twisted pairs choice, on or off, and refuses anything else', async () => {
+    expect(readDrawingMeta({ twistedPairs: 'on' })).toEqual({ ok: true, meta: { twistedPairs: 'on' } });
+    expect(readDrawingMeta({ twistedPairs: 'off' })).toEqual({ ok: true, meta: { twistedPairs: 'off' } });
+    expect(readDrawingMeta({ twistedPairs: true }).ok).toBe(false);
+  });
+
   it('keeps sheet options, dropping empty ones, refusing unknown ones', async () => {
     expect(readDrawingMeta({ sheet: { paper: 'letter', number: ' CBL-00101-3X ', revision: '', status: 'DRAFT', stampDate: true } })).toEqual({
       ok: true,

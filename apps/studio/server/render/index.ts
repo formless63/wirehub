@@ -53,6 +53,7 @@ import {
   renderDrawingSheet,
   renderTestSpecSheet,
   sheetRenderOptions,
+  twistedPairsShown,
   testSpecToMarkdown,
   deriveTestSpec,
   resolveTestParameters,
@@ -282,10 +283,12 @@ export async function renderDocument(request: DocumentRequest): Promise<Document
   /** the schematic: the render-svg drawing, framed (`withBranding`: the title block's organisation and logo) */
   const schematicSvg = (): string => {
     let svg: string;
+    // twisted pairs marked: the design's own choice, else the hub's (registered with the branding)
+    const pairs = withBranding(request.branding, () => twistedPairsShown(meta)) ? { twistedPairs: true } : {};
     try {
-      svg = withBranding(undefined, () => renderSchematic(design, db, request.depictions === undefined ? {} : { depictions: request.depictions }));
+      svg = withBranding(undefined, () => renderSchematic(design, db, { ...(request.depictions === undefined ? {} : { depictions: request.depictions }), ...pairs }));
     } catch {
-      svg = withBranding(undefined, () => renderSchematic(design, db, { depictions: false }));
+      svg = withBranding(undefined, () => renderSchematic(design, db, { depictions: false, ...pairs }));
     }
     return withBranding(request.branding, () => framedSchematicSvg(svg, schematicFrame(design, db, svg, options)));
   };

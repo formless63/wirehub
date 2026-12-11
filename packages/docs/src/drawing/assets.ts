@@ -68,6 +68,8 @@ export interface TitleBlockText {
   labelTemplate?: string;
   /** the P-touch printer written into `.lbx` files (`exports/lbx.ts` `LBX_PRINTERS` id); unset = generic */
   labelPrinter?: string;
+  /** mark twisted pairs on every design's documents unless the design says otherwise (`DrawingMeta.twistedPairs`); unset = not marked */
+  twistedPairs?: boolean;
 }
 
 /**
@@ -256,7 +258,7 @@ export function registeredTitleBlock(): TitleBlockText {
   const blocks = registered.map((art) => art.titleBlock).filter((t): t is TitleBlockText => t !== undefined);
   const notes = blocks.find((t) => t.notes !== undefined)?.notes;
   const tolerances = blocks.find((t) => t.tolerances !== undefined)?.tolerances;
-  const first = <K extends 'size' | 'organisation' | 'standard' | 'rights' | 'designer' | 'filePrefix' | 'paper' | 'titleBlock' | 'studioBlock' | 'website' | 'labelPreset' | 'labelQr' | 'labelQrUrl' | 'labelTemplate' | 'labelPrinter'>(key: K): Partial<Record<K, NonNullable<TitleBlockText[K]>>> => {
+  const first = <K extends 'size' | 'organisation' | 'standard' | 'rights' | 'designer' | 'filePrefix' | 'paper' | 'titleBlock' | 'studioBlock' | 'website' | 'labelPreset' | 'labelQr' | 'labelQrUrl' | 'labelTemplate' | 'labelPrinter' | 'twistedPairs'>(key: K): Partial<Record<K, NonNullable<TitleBlockText[K]>>> => {
     const found = blocks.find((t) => t[key] !== undefined && t[key] !== '')?.[key];
     return found === undefined ? {} : ({ [key]: found } as Record<K, NonNullable<TitleBlockText[K]>>);
   };
@@ -278,7 +280,17 @@ export function registeredTitleBlock(): TitleBlockText {
     ...first('labelQrUrl'),
     ...first('labelTemplate'),
     ...first('labelPrinter'),
+    ...first('twistedPairs'),
   };
+}
+
+/**
+ * Whether a design's documents mark its twisted pairs: the design's own choice
+ * (`DrawingMeta.twistedPairs`), else the hub's default registered with the title block, else no.
+ */
+export function twistedPairsShown(meta: { twistedPairs?: 'on' | 'off' } | undefined): boolean {
+  if (meta?.twistedPairs !== undefined) return meta.twistedPairs === 'on';
+  return registeredTitleBlock().twistedPairs === true;
 }
 
 /** A registered tape label template (the earliest registration to define the id), else a built-in. */

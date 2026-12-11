@@ -81,6 +81,12 @@ export interface RenderOptions {
    * the same facts regardless of this option.
    */
   partLabels?: boolean;
+  /**
+   * Mark twisted pairs: a twist mark (a figure of eight) across the two conductors of every
+   * `twisted-pair` group of a stock, inside its band. Default `false`: the pair is still
+   * bracketed and labelled, as every group is, and the sheet draws byte for byte as before.
+   */
+  twistedPairs?: boolean;
 }
 
 /** The artwork source a render pass should read, or `undefined` when off. */
@@ -170,7 +176,7 @@ export function renderDiagram(diagram: Diagram, options: RenderOptions = {}): st
     drawnConnectors ? renderConnectorArtLayer(diagram, bandPaint) : '',
     renderMolds(diagram),
     renderEdges(diagram, trackFor),
-    renderBands(diagram),
+    renderBands(diagram, options.twistedPairs === true),
     renderBreakoutWires(diagram),
     diagram.crossSection === undefined
       ? ''
@@ -608,15 +614,53 @@ function renderBreakoutWires(diagram: Diagram): string {
  * Bands
  * ------------------------------------------------------------------ */
 
-function renderBands(diagram: Diagram): string {
+function renderBands(diagram: Diagram, twistedPairs: boolean): string {
   return node(
     'g',
     { class: 'bands' },
-    diagram.bands.map((band) => renderBand(band)).join(''),
+    diagram.bands.map((band) => renderBand(band, twistedPairs)).join(''),
   );
 }
 
-function renderBand(band: DiagramBand): string {
+/**
+ * The twist marks of a band's twisted pairs: for each `twisted-pair` group whose two conductors
+ * are drawn on neighbouring tracks, a figure of eight across the two, one lobe round each track.
+ * Every mark of a band sits at one x, clear of the track labels where the band has the room. A
+ * pair with one conductor folded away, out of scope, or with a screen drawn between the two is
+ * left to its bracket and label.
+ */
+function renderPairMarks(band: DiagramBand): string[] {
+  const out: string[] = [];
+  const labelEnd = band.trackLabelX + Math.max(0, ...band.tracks.map((track) => textWidth(track.label, M.fontTrack)));
+  const x = Math.min(labelEnd + 5, band.rect.x + band.rect.w - 4);
+  for (const group of band.groups) {
+    if (group.role !== 'twisted-pair') continue;
+    const members = band.tracks.map((track, index) => ({ track, index })).filter((m) => m.track.groupId === group.id && m.track.kind === 'conductor');
+    if (members.length !== 2 || Math.abs(members[0]!.index - members[1]!.index) !== 1) continue;
+    const [y1, y2] = [members[0]!.track.y, members[1]!.track.y].sort((a, b) => a - b) as [number, number];
+    const mid = (y1 + y2) / 2;
+    const w = 1.6;
+    const over = 1.7;
+    const k = (y2 - y1) / 4;
+    const d = [
+      `M${fmt(x)} ${fmt(mid)}`,
+      `C${fmt(x + w)} ${fmt(mid - k)} ${fmt(x + w)} ${fmt(y1 - over)} ${fmt(x)} ${fmt(y1 - over)}`,
+      `C${fmt(x - w)} ${fmt(y1 - over)} ${fmt(x - w)} ${fmt(mid - k)} ${fmt(x)} ${fmt(mid)}`,
+      `C${fmt(x + w)} ${fmt(mid + k)} ${fmt(x + w)} ${fmt(y2 + over)} ${fmt(x)} ${fmt(y2 + over)}`,
+      `C${fmt(x - w)} ${fmt(y2 + over)} ${fmt(x - w)} ${fmt(mid + k)} ${fmt(x)} ${fmt(mid)}Z`,
+    ].join('');
+    out.push(
+      node(
+        'path',
+        { class: 'pair-twist', 'data-group': `${band.segment}:${group.id}`, d, fill: 'none', stroke: INK.ink, 'stroke-width': 0.35 },
+        tooltip(`Twisted pair: ${members.map((m) => m.track.label).join(' and ')}`),
+      ),
+    );
+  }
+  return out;
+}
+
+function renderBand(band: DiagramBand, twistedPairs = false): string {
   const parts: string[] = [
     leaf('rect', {
       class: 'band-outline',
@@ -725,6 +769,8 @@ function renderBand(band: DiagramBand): string {
       ),
     );
   }
+
+  if (twistedPairs) parts.push(...renderPairMarks(band));
 
   return node(
     'g',

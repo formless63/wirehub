@@ -19,6 +19,8 @@ import { bondLine, removedPinsLine, type Bridge } from './model.ts';
 import { deriveBomSheet, type BomSheet, type BomSheetOptions } from '../bom-sheet.ts';
 import { deriveTestSpec, type Port, type TestSpec } from '../test-spec.ts';
 import { brandSheetCss } from '../drawing/brand-font.ts';
+import { twistedPairsShown } from '../drawing/assets.ts';
+import { pairsNote, stockPairs } from '../twisted-pairs.ts';
 import { SHEET_STYLESHEET } from '../styles.ts';
 import { compareStrings, escapeHtml } from '../text.ts';
 import { lengthFromMm } from '../units.ts';
@@ -546,13 +548,16 @@ export function benchSheetBody(design: CableDesign, db: Db, options: BenchSheetO
   const covered = new Set(supplied.flatMap((s) => [...s.covers]));
 
   const pages: { title: string; html: string }[] = [];
+  const pairsShown = twistedPairsShown(options.drawing);
   const prep = design.instances.segments
     .filter((segment) => segment.id === trunkId || !covered.has(segment.id))
     .map((segment) => {
       const wire = findWire(db, segment.def);
       if (wire === undefined) return '';
       const title = `Prep — ${segment.id === trunkId ? 'trunk' : (segment.role ?? segment.id).replace(/\s*\(.*$/, '')} (${wire.label.replace(/\s*\([^)]*\)\s*$/, '')})`;
-      return block(title, stepsHtml(prepSteps(wire, stockScreens(wire).mass, db)));
+      // the stock's twisted pairs, named for the builder when the design or the hub asks for them
+      const pairs = pairsShown ? pairsNote(stockPairs(wire, segment)) : '';
+      return block(title, `${stepsHtml(prepSteps(wire, stockScreens(wire).mass, db))}${pairs === '' ? '' : `<p class="cs-legend" data-pairs>${escapeHtml(pairs)}</p>`}`);
     })
     .join('');
   const kit = [

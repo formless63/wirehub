@@ -70,6 +70,8 @@ export interface BrandingInput {
   labelQrUrl?: string;
   labelTemplate?: string;
   labelPrinter?: string;
+  /** mark twisted pairs on the documents of every design that does not set its own */
+  twistedPairs?: boolean;
   /** the title block's three-line general note (a line may be empty) */
   notes?: [string, string, string];
   /** the title block's tolerance rows, label and value; empty rows are dropped */

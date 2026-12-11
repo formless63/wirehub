@@ -37,5 +37,5 @@ export type { Cutaway } from './cutaway.ts';
 export { drawingArtProblems, registerDrawingArt, registeredBrandFont, registeredLabelTemplate, registeredLabelTemplates, registeredMarkingFont } from './assets.ts';
 export { markingFamily } from './brand-font.ts';
 export type { BrandFace, BrandFont, CutawayArt, DrawingArt, LogoArt, ProfileArt, ProfileView, TitleBlockText } from './assets.ts';
-export { pathBox, profileView } from './assets.ts';
+export { pathBox, profileView, twistedPairsShown } from './assets.ts';
 export { depictedCutaway, depictedFace, faceFromDepiction } from './depiction-art.ts';

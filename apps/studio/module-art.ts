@@ -77,6 +77,8 @@ export interface BrandingSettings {
   /** the tape label template and the P-touch printer for `.lbx` files */
   labelTemplate?: string;
   labelPrinter?: string;
+  /** mark twisted pairs on the documents of every design that does not say otherwise */
+  twistedPairs?: boolean;
   notes?: [string, string, string];
   tolerances?: [string, string][];
   logoDataUri?: string;
@@ -91,7 +93,7 @@ export interface BrandingSettings {
 /** The drawing art a branding setting stands for; `undefined` when nothing is set (the generic text stays). */
 export function brandingArt(settings: BrandingSettings | undefined): DrawingArt | undefined {
   if (settings === undefined) return undefined;
-  const { organisation, standard, rights, designer, filePrefix, notes, tolerances, logoDataUri, paper, titleBlock: layout, studioBlock, website, labelPreset, labelQr, labelQrUrl, labelTemplate, labelPrinter } = settings;
+  const { organisation, standard, rights, designer, filePrefix, notes, tolerances, logoDataUri, paper, titleBlock: layout, studioBlock, website, labelPreset, labelQr, labelQrUrl, labelTemplate, labelPrinter, twistedPairs } = settings;
   const png = logoDataUri === undefined ? undefined : /^data:image\/png;base64,([A-Za-z0-9+/=]+)$/.exec(logoDataUri)?.[1];
   const titleBlock = {
     ...(organisation === undefined ? {} : { organisation }),
@@ -110,6 +112,7 @@ export function brandingArt(settings: BrandingSettings | undefined): DrawingArt 
     ...(labelQrUrl === undefined ? {} : { labelQrUrl }),
     ...(labelTemplate === undefined ? {} : { labelTemplate }),
     ...(labelPrinter === undefined ? {} : { labelPrinter }),
+    ...(twistedPairs === true ? { twistedPairs } : {}),
   };
   const { font, art, markingFonts } = settings;
   const hasArt = art !== undefined && (art.faces !== undefined || art.plugs !== undefined || art.profiles !== undefined || art.cutaways !== undefined || art.labelTemplates !== undefined);

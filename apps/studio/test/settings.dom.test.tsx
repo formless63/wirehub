@@ -126,6 +126,22 @@ describe('Hub settings', () => {
     vi.unstubAllGlobals();
   });
 
+  it('turns twisted pair marks on for every design, from Settings › Documents', async () => {
+    mount();
+    const toggle = await screen.findByRole('switch', { name: 'Twisted pairs' });
+    expect(toggle.getAttribute('aria-checked')).toBe('false');
+    fireEvent.click(toggle);
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+    await waitFor(() => expect(registeredTitleBlock().twistedPairs).toBe(true));
+    const { renderDrawingSheet } = await import('@wirehub/docs');
+    const { createCatalog, fsCatalogSource } = await import('@wirehub/catalog');
+    const catalog = createCatalog(fsCatalogSource(DATA, 'the catalog'));
+    const design = catalog.loadDesign('dc-y-splitter');
+    expect(renderDrawingSheet(design, catalog.loadDb())).toContain('class="ra-pair"');
+    // a design that says no keeps its sheet unmarked
+    expect(renderDrawingSheet(design, catalog.loadDb(), { meta: { twistedPairs: 'off' } })).not.toContain('class="ra-pair"');
+  });
+
   it('a module\'s title-block art still wins over the setting', async () => {
     const off = registerDrawingArt({ titleBlock: { organisation: 'Module Org' } });
     try {
