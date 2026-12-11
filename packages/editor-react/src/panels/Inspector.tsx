@@ -32,12 +32,19 @@ import {
   findInstance,
   findPcba,
   findWire,
+  harnessLabelsOf,
+  nextHarnessLabelId,
+  withHarnessLabels,
+  HARNESS_LABEL_LINES,
+  HARNESS_LABEL_LINE_LENGTH,
+  MAX_HARNESS_LABELS,
   isFullyBonded,
   portsOfSubassembly,
   profileDesignTerminal,
   terminalKey,
   terminalsOf,
   type CableDesign,
+  type HarnessLabel,
   type Db,
   type InstanceKind,
   type ResolvedTerminal,
@@ -1249,6 +1256,86 @@ function SegmentLabels({ state, id }: { state: EditorState; id: string }): JSX.E
           onCommit={(v) => dispatch({ type: 'update-instance', id, patch: { coreLabels: { ...(segment.coreLabels ?? {}), [path]: v } } })}
         />
       ))}
+      <HarnessLabels state={state} id={id} />
+    </div>
+  );
+}
+
+/**
+ * The harness labels placed on one run (`CableDesign.labels` with a position on this segment):
+ * add one, name it, say which end it is measured from and how far, write its text, remove it.
+ * A label placed on a mechanical part is the design's data; it is not edited here.
+ */
+function HarnessLabels({ state, id }: { state: EditorState; id: string }): JSX.Element {
+  const { dispatch } = useEditorApi();
+  const { design } = state;
+  const all = harnessLabelsOf(design);
+  const here = all.filter((label) => 'segment' in label.at && label.at.segment === id);
+  const write = (labels: HarnessLabel[], description: string): void =>
+    dispatch({ type: 'apply-design', design: withHarnessLabels(design, labels), description, record: true });
+  const change = (labelId: string, next: (label: HarnessLabel) => HarnessLabel, description: string): void =>
+    write(all.map((label) => (label.id === labelId ? next(label) : label)), description);
+  const add = (): void =>
+    write([...all, { id: nextHarnessLabelId(design), at: { segment: id, end: 'a', offsetMm: 50 } }], `added a harness label on ${id}`);
+  return (
+    <div data-testid="harness-labels">
+      <h3>harness labels</h3>
+      {here.map((label) => {
+        const at = label.at as { segment: string; end: 'a' | 'b'; offsetMm: number };
+        const name = label.friendly ?? label.id;
+        return (
+          <div key={label.id} data-harness-label={label.id}>
+            <LabelField
+              label={`${label.id} name`}
+              value={label.friendly ?? ''}
+              placeholder="short name, such as the end it sits at"
+              onCommit={(v) => {
+                const { friendly: _old, ...rest } = label;
+                const friendly = v.trim().slice(0, HARNESS_LABEL_LINE_LENGTH);
+                change(label.id, () => (friendly === '' ? rest : { ...rest, friendly }), `named harness label ${label.id}`);
+              }}
+            />
+            <label className="cs-field">
+              <span>{`${label.id} measured from`}</span>
+              <Select
+                className="cs-input"
+                aria-label={`${label.id} measured from`}
+                value={at.end}
+                onValueChange={(end) => change(label.id, (l) => ({ ...l, at: { ...at, end: end === 'b' ? 'b' : 'a' } }), `moved harness label ${name}`)}
+                options={[
+                  { value: 'a', label: 'Source end' },
+                  { value: 'b', label: 'Destination end' },
+                ]}
+              />
+            </label>
+            <LabelField
+              label={`${label.id} distance, mm`}
+              value={String(at.offsetMm)}
+              onCommit={(v) => {
+                const offsetMm = Number(v.trim());
+                if (v.trim() === '' || !Number.isFinite(offsetMm) || offsetMm < 0) return;
+                change(label.id, (l) => ({ ...l, at: { ...at, offsetMm } }), `moved harness label ${name}`);
+              }}
+            />
+            <LabelField
+              label={`${label.id} text`}
+              value={(label.lines ?? []).join(' | ')}
+              placeholder="from the label template; lines separated by |"
+              onCommit={(v) => {
+                const { lines: _old, ...rest } = label;
+                const lines = v.split('|').map((l) => l.trim().slice(0, HARNESS_LABEL_LINE_LENGTH)).filter((l) => l !== '').slice(0, HARNESS_LABEL_LINES);
+                change(label.id, () => (lines.length === 0 ? rest : { ...rest, lines }), `wrote the text of harness label ${name}`);
+              }}
+            />
+            <button type="button" className="cs-link" onClick={() => write(all.filter((l) => l.id !== label.id), `removed harness label ${name}`)}>
+              remove {label.id}
+            </button>
+          </div>
+        );
+      })}
+      <button type="button" className="cs-link" disabled={all.length >= MAX_HARNESS_LABELS} title={all.length >= MAX_HARNESS_LABELS ? `a design carries at most ${MAX_HARNESS_LABELS} harness labels` : undefined} onClick={add}>
+        add a harness label
+      </button>
     </div>
   );
 }

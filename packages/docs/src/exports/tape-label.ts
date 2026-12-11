@@ -12,7 +12,7 @@
 
 import { PLEX_SANS_STACK, frameFontStyle, plexWidth } from '../frame/index.ts';
 import { registeredBrandFont, registeredLabelTemplate, registeredTitleBlock } from '../drawing/assets.ts';
-import { DEFAULT_TEMPLATE_ID, fillTemplate, type LabelTemplate, type LabelTemplateLine } from './label-templates.ts';
+import { DEFAULT_TEMPLATE_ID, HARNESS_TEMPLATE_ID, fillTemplate, type LabelTemplate, type LabelTemplateLine } from './label-templates.ts';
 import type { LabelPreset, TapeStock } from './label-presets.ts';
 import { qrModules, qrPayload, qrSvg } from './qr.ts';
 import type { WireLabel } from './labels.ts';
@@ -71,18 +71,25 @@ const luminance = (hex: string): number => {
 /** a tape the ink is lighter than */
 export const isDarkTape = (tape: TapeStock): boolean => luminance(tape.inkColor) > luminance(tape.tapeColor);
 
-export function labelTemplateFor(id: string | undefined): LabelTemplate {
-  return (id === undefined ? undefined : registeredLabelTemplate(id)) ?? registeredLabelTemplate(registeredTitleBlock().labelTemplate ?? DEFAULT_TEMPLATE_ID) ?? (registeredLabelTemplate(DEFAULT_TEMPLATE_ID) as LabelTemplate);
+/** The template asked for, else the hub's, else the built-in (`fallback`: the wire label layout unless a harness label asks). */
+export function labelTemplateFor(id: string | undefined, fallback: string = DEFAULT_TEMPLATE_ID): LabelTemplate {
+  return (id === undefined ? undefined : registeredLabelTemplate(id)) ?? registeredLabelTemplate(registeredTitleBlock().labelTemplate ?? fallback) ?? (registeredLabelTemplate(fallback) as LabelTemplate);
+}
+
+/** What a label itself adds to a template's or a QR pattern's facts: a harness label's short name, the design's platform. */
+export function labelOwnFacts(label: Pick<WireLabel, 'harness' | 'platform'>): { friendly?: string; platform?: string } {
+  return { ...(label.harness?.friendly === undefined ? {} : { friendly: label.harness.friendly }), ...(label.platform === undefined ? {} : { platform: label.platform }) };
 }
 
 const round = (v: number, places = 3): number => Math.round(v * 10 ** places) / 10 ** places;
 
 export function tapeLayout(label: WireLabel, preset: LabelPreset, content: TapeContent = {}): TapeLayout {
   const tape = preset.tape as TapeStock;
-  const template = labelTemplateFor(content.template);
+  // a harness label prints with its own layout unless the print asks for one: the label's, else the hub's, else the built-in harness layout
+  const template = label.harness === undefined ? labelTemplateFor(content.template) : labelTemplateFor(content.template ?? label.harness.template, HARNESS_TEMPLATE_ID);
   const bandHeight = tape.width.printableDots * MM_PER_DOT;
   const bandTop = (tape.width.mm - bandHeight) / 2;
-  const facts = { lines: label.lines, designation: label.designation, end: label.end, label: label.id, ...(content.pn === undefined ? {} : { pn: content.pn }), ...(content.rev === undefined ? {} : { rev: content.rev }), ...(content.design === undefined ? {} : { design: content.design }) };
+  const facts = { lines: label.lines, designation: label.designation, end: label.end, label: label.id, ...(content.pn === undefined ? {} : { pn: content.pn }), ...(content.rev === undefined ? {} : { rev: content.rev }), ...(content.design === undefined ? {} : { design: content.design }), ...labelOwnFacts(label) };
   const separator = template.separator ?? ' · ';
   type Active = { line: LabelTemplateLine; text: string };
   let active: Active[] = template.lines
@@ -113,7 +120,7 @@ export function tapeLayout(label: WireLabel, preset: LabelPreset, content: TapeC
   let qr: TapeLayout['qr'];
   let qrNote: string | undefined;
   if (content.qr === true) {
-    const payload = qrPayload({ ...(content.pn === undefined ? {} : { pn: content.pn }), ...(content.rev === undefined ? {} : { rev: content.rev }), ...(content.design === undefined ? {} : { design: content.design }), label: label.id }, content.qrUrl);
+    const payload = qrPayload({ ...(content.pn === undefined ? {} : { pn: content.pn }), ...(content.rev === undefined ? {} : { rev: content.rev }), ...(content.design === undefined ? {} : { design: content.design }), label: label.id, ...labelOwnFacts(label) }, content.qrUrl);
     const modules = qrModules(payload).length;
     const dark = isDarkTape(tape);
     const cells = modules + (dark ? 2 : 0);

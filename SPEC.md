@@ -281,6 +281,12 @@ exports the same rows. A **kit** is an
 orderable bundle of parts (`{ id, label, sku, contents: { part: { kind, def }, qty }[], src }`) —
 a backshell with its jackscrews, say.
 
+A design may carry **harness labels** (`labels`, at most 8): identification labels a person placed
+on the harness, each `{ id, at, friendly?, lines?, template? }` with `at` either
+`{ segment, end, offsetMm }` or `{ mechanical }` (`packages/model/src/harness-labels.ts`,
+`docs/exports.md`). They are authored, where the wire labels are generated; the label exports print
+them after the wire labels, and the drawing, formboard and build sheet show where each goes.
+
 Every definition record may carry an optional `cost` (`{ unit, currency?, per?, breaks?, moq?, src? }`,
 `docs/interop.md`, "Costing"), and a design an optional `labourMinutes`: additive fields that feed the
 BOM's cost roll-up and change nothing else. Live costs (the working copy's BOM, the lineup, the build

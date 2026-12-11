@@ -7,9 +7,14 @@
  * is `W<n>-A` or `W<n>-B` (`a` = source side, `b` = destination side), and its
  * label also names what the end connects to. Same design, same labels.
  * Runs the contract manufacturer supplies terminated are not labelled here.
+ *
+ * A design's harness labels (`CableDesign.labels`, `@wirehub/model` `harness-labels.ts`) are
+ * authored: one or two identification labels a person placed on the harness. They follow the
+ * generated ones in the same list (`deriveLabels`), so every label export prints them, and each
+ * says where it sits (`WireLabel.harness`).
  */
 
-import { findWire, resolveElementPath, type CableDesign, type Db } from '@wirehub/model';
+import { findMechanical, findWire, harnessLabelLines, harnessLabelPlace, harnessLabelsOf, resolveElementPath, tagValue, type CableDesign, type Db } from '@wirehub/model';
 
 import { trunkSegment } from '../drawing/model.ts';
 import { suppliedEnds } from '../supplied.ts';
@@ -18,7 +23,7 @@ import { PLEX_MONO_STACK, PLEX_SANS_STACK, fitText, frameFontStyle, frameGeometr
 import { registeredTitleBlock } from '../drawing/assets.ts';
 import { LABEL_PRESETS, defaultLabelPreset, labelPresetOf, type LabelPreset } from './label-presets.ts';
 import { qrPayload, qrSvg } from './qr.ts';
-import { tapeLabelSvg, type TapeContent } from './tape-label.ts';
+import { labelOwnFacts, tapeLabelSvg, type TapeContent } from './tape-label.ts';
 import { PAPERS } from '../frame/paper.ts';
 import type { Table } from './table.ts';
 
@@ -39,6 +44,14 @@ export interface WireLabel {
   position: string;
   stock?: string;
   lengthMm?: number;
+  /**
+   * A harness label (`CableDesign.labels`), not a generated wire label: its own id, its short name
+   * (a template's `{friendly}`), the template it asks for and the part it sits on. `placed` is
+   * false when its part has no place on the cable; `segment`, `end` and `offsetMm` then say nothing.
+   */
+  harness?: { id: string; friendly?: string; template?: string; mechanical?: string; placed: boolean };
+  /** the design's platform: the value of its `platform/…` tag in capitals (a template's `{platform}`); absent when it has none */
+  platform?: string;
 }
 
 const DEFAULT_OFFSET_MM = 40;
@@ -64,8 +77,68 @@ function connectedTo(design: CableDesign, segment: string, end: 'a' | 'b'): stri
   return [...out].sort(compareStrings);
 }
 
-/** One label per end of every wire run, in designation order, `a` before `b`. */
+/** The design's platform as a label carries it: its `platform/…` tag value in capitals. */
+export function labelPlatform(design: CableDesign): string | undefined {
+  return tagValue(design.tags, 'platform')?.toUpperCase();
+}
+
+/**
+ * Every label of a design: one per end of every wire run, in designation order, `a` before `b`
+ * (`deriveRunLabels`), then its harness labels in the order the design lists them
+ * (`deriveHarnessLabels`).
+ */
 export function deriveLabels(design: CableDesign, db: Db): WireLabel[] {
+  const labels = [...deriveRunLabels(design, db), ...deriveHarnessLabels(design, db)];
+  const platform = labelPlatform(design);
+  return platform === undefined ? labels : labels.map((label) => ({ ...label, platform }));
+}
+
+/**
+ * The harness labels a person placed (`CableDesign.labels`), as labels the exports print. Its
+ * lines are the ones written for it, else its short name over the design's name (the design's
+ * name alone when it has no short name); a label template adds the part number and revision.
+ */
+export function deriveHarnessLabels(design: CableDesign, db: Db): WireLabel[] {
+  const authored = harnessLabelsOf(design);
+  if (authored.length === 0) return [];
+  const designations = new Map(deriveRunLabels(design, db).map((label) => [label.segment, label.designation]));
+  const cut = (text: string): string => text.trim().slice(0, 40);
+  return authored.map((label) => {
+    const place = harnessLabelPlace(design, label);
+    const own = harnessLabelLines(label);
+    const friendly = typeof label.friendly !== 'string' || label.friendly.trim() === '' ? undefined : cut(label.friendly);
+    const part = 'mechanical' in label.at ? label.at.mechanical : undefined;
+    const partDef = part === undefined ? undefined : findMechanical(db, (design.instances.mechanical ?? []).find((m) => m.id === part)?.def ?? '');
+    const segment = place === undefined ? undefined : design.instances.segments.find((s) => s.id === place.segment);
+    const wire = segment === undefined ? undefined : findWire(db, segment.def);
+    // a label on a run says so even when the design has no such run (the check names it); one on a part has a run only once placed
+    const said = place ?? ('segment' in label.at ? label.at : undefined);
+    const offset = said === undefined ? 0 : Math.round(said.offsetMm * 10) / 10;
+    const onRun = said === undefined ? undefined : `${offset} mm from the ${said.end === 'a' ? 'source' : 'destination'} end of ${designations.get(said.segment) ?? said.segment.toUpperCase()}`;
+    const onPart = part === undefined ? undefined : `on ${partDef?.label ?? part} (${part.toUpperCase()})`;
+    return {
+      id: `harness:${label.id}`,
+      segment: place?.segment ?? '',
+      end: place?.end ?? 'a',
+      designation: label.id.toUpperCase(),
+      lines: own.length > 0 ? own : friendly === undefined ? [cut(design.label)] : [friendly, cut(design.label)],
+      offsetMm: place === undefined ? 0 : offset,
+      position: onPart === undefined ? (onRun ?? '') : onRun === undefined || offset === 0 ? onPart : `${onPart}, ${onRun}`,
+      ...(wire?.partNumber === undefined ? {} : { stock: wire.partNumber }),
+      ...(segment?.lengthMm === undefined ? {} : { lengthMm: segment.lengthMm }),
+      harness: {
+        id: label.id,
+        ...(friendly === undefined ? {} : { friendly }),
+        ...(typeof label.template !== 'string' ? {} : { template: label.template }),
+        ...(part === undefined ? {} : { mechanical: part }),
+        placed: place !== undefined,
+      },
+    };
+  });
+}
+
+/** The generated wire labels: one per end of every wire run, in designation order, `a` before `b`. */
+export function deriveRunLabels(design: CableDesign, db: Db): WireLabel[] {
   const trunk = trunkSegment(design, db)?.id;
   const covered = new Set(suppliedEnds(design, db).flatMap((s) => [...s.covers]));
   const order = [
@@ -137,9 +210,21 @@ export function labelsTable(labels: readonly WireLabel[]): Table {
     name: 'Labels',
     headers: LABEL_HEADERS,
     rows: labels.map((l) => [
-      l.id, l.segment, l.end, l.designation, l.lines[0] ?? '', l.lines[1] ?? '', l.lines[2] ?? '', l.offsetMm, l.position, l.stock ?? '', l.lengthMm ?? '', l.core ?? '',
+      // a harness label whose part has no place on the cable names no run end
+      l.id, l.segment, l.harness?.placed === false ? '' : l.end, l.designation, l.lines[0] ?? '', l.lines[1] ?? '', l.lines[2] ?? '', l.harness?.placed === false ? '' : l.offsetMm, l.position, l.stock ?? '', l.lengthMm ?? '', l.core ?? '',
     ]),
   };
+}
+
+/** The build sheet's block for the harness labels: what each reads and where it goes. */
+export function harnessLabelsHtml(labels: readonly WireLabel[]): string {
+  const harness = labels.filter((l) => l.harness !== undefined);
+  if (harness.length === 0) return '';
+  return htmlTable(
+    'cs-cut cs-labels',
+    ['Label', 'Reads', 'Position'],
+    harness.map((l) => [l.harness?.friendly ?? l.designation, l.lines.join(' · '), l.position]),
+  ).replace('<table', '<table data-labels="harness"');
 }
 
 /** The build sheet's block: the same labels, in words a bench can apply. */
@@ -188,7 +273,7 @@ export interface LabelSheetOptions {
   preset?: string;
   /** a QR code on each label (the part number and revision, or the URL pattern); default: the hub's setting, else none */
   qr?: boolean;
-  /** the QR's URL pattern, `{pn}` `{rev}` `{design}` `{label}`; default: the hub's setting, else the part number and revision as text */
+  /** the QR's URL pattern, `{pn}` `{rev}` `{design}` `{label}` `{revShort}` `{friendly}` `{platform}`; default: the hub's setting, else the part number and revision as text */
   qrUrl?: string;
   /** the part number and revision the label carries; default: the frame's */
   pn?: string;
@@ -284,7 +369,7 @@ export function labelSheetSvg(labels: readonly WireLabel[], options: LabelSheetO
       const fit = fitText(pnText, room, detail * 0.9, 'mono', 1);
       out.push(`<text x="${n3(x + pad)}" y="${n3(y + layout.labelHeight - pad)}" font-size="${n3(fit.size)}" font-family="${PLEX_MONO_STACK}" fill="#000000" data-label-pn="${escapeHtml(pnText)}">${escapeHtml(fit.lines[0] ?? '')}</text>`);
     }
-    if (withQr) out.push(qrSvg(qrPayload({ ...(pn === undefined ? {} : { pn }), ...(rev === undefined ? {} : { rev }), ...(options.design === undefined ? {} : { design: options.design }), label: label.id }, pattern), x + layout.labelWidth - pad - qrSize, y + (layout.labelHeight - qrSize) / 2, qrSize));
+    if (withQr) out.push(qrSvg(qrPayload({ ...(pn === undefined ? {} : { pn }), ...(rev === undefined ? {} : { rev }), ...(options.design === undefined ? {} : { design: options.design }), label: label.id, ...labelOwnFacts(label) }, pattern), x + layout.labelWidth - pad - qrSize, y + (layout.labelHeight - qrSize) / 2, qrSize));
     out.push('</g>');
   });
   if (options.frame !== undefined && layout.columns * layout.rows > 1) {

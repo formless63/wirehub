@@ -156,7 +156,7 @@ export interface BrandingRecord {
   labelPreset?: string;
   /** a QR code on each wire label */
   labelQr?: boolean;
-  /** the QR's URL pattern (`{pn}` `{rev}` `{design}` `{label}`); unset = the part number and revision as text */
+  /** the QR's URL pattern (`{pn}` `{rev}` `{design}` `{label}` `{revShort}` `{friendly}` `{platform}`); unset = the part number and revision as text */
   labelQrUrl?: string;
   /** the tape label template (a built-in or a `drawing-art.json` template id) and the P-touch printer written into `.lbx` files (`LBX_PRINTERS` id); unset = the default template, a generic printer */
   labelTemplate?: string;

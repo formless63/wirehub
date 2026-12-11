@@ -6,18 +6,23 @@
  *
  * What a label encodes is the design's part number and revision
  * (`PN rev N`), or a URL built from the hub's pattern (Settings › Documents):
- * `{pn}`, `{rev}`, `{design}` and `{label}` are replaced.
+ * `{pn}`, `{rev}`, `{design}` and `{label}` are replaced, and `{revShort}` (the revision's major
+ * and minor numbers, `label-templates.ts`), `{friendly}` (a harness label's short name) and
+ * `{platform}` (the design's `platform/…` tag value).
  */
 
 import qrcode from 'qrcode-generator';
 
+import { revShort } from './label-templates.ts';
+
 /** The default payload: the part number and revision, readable by eye as well as by a phone. */
-export function qrPayload(facts: { pn?: string; rev?: string; design?: string; label?: string }, pattern?: string): string {
+export function qrPayload(facts: { pn?: string; rev?: string; design?: string; label?: string; friendly?: string; platform?: string }, pattern?: string): string {
   const pn = facts.pn ?? facts.design ?? '';
   const rev = facts.rev ?? '';
+  const values = { pn, rev, design: facts.design ?? '', label: facts.label ?? '', revShort: revShort(rev), friendly: facts.friendly ?? '', platform: facts.platform ?? '' };
   const text =
     pattern !== undefined && pattern.trim() !== ''
-      ? pattern.replace(/\{(pn|rev|design|label)\}/g, (_, key: 'pn' | 'rev' | 'design' | 'label') => encodeURIComponent(({ pn, rev, design: facts.design ?? '', label: facts.label ?? '' })[key]))
+      ? pattern.replace(/\{(pn|rev|design|label|revShort|friendly|platform)\}/g, (_, key: keyof typeof values) => encodeURIComponent(values[key]))
       : `${pn}${rev === '' || rev === '—' ? '' : ` rev ${rev}`}`;
   return text.replace(/[^\x20-\x7e]/g, '?').slice(0, 200);
 }

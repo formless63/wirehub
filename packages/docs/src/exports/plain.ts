@@ -12,7 +12,7 @@ import { deriveBomSheet } from '../bom-sheet.ts';
 import { benchOptions } from '../build-sheet.ts';
 import { deriveTestSpec } from '../test-spec.ts';
 import { facts, markdownTable } from '../text.ts';
-import { deriveLabels } from './labels.ts';
+import { deriveHarnessLabels, deriveRunLabels } from './labels.ts';
 import { bomTable, cutListTable, type ExportOptions } from './rows.ts';
 import { resolveTestParameters, testParameterLines } from './test-params.ts';
 
@@ -82,10 +82,15 @@ export function buildSheetMarkdown(design: CableDesign, db: Db, options: ExportO
     for (const bridge of end.bridges.filter((b) => b.bond === undefined)) out.push('', `- Bridge ${bridge.from} to ${bridge.to}${bridge.part === undefined ? '' : ` through ${bridge.part}`}${bridge.note === undefined ? '' : ` — ${bridge.note}`}`);
   }
 
-  const labels = deriveLabels(design, db);
+  const labels = deriveRunLabels(design, db);
   if (labels.length > 0) {
     out.push('', '## Wire labels', '');
     out.push(markdownTable(['Label', 'Reads', 'Position'], labels.map((l) => [l.lines[0] ?? '', l.lines.slice(1).join(' · '), l.position])));
+  }
+  const harness = deriveHarnessLabels(design, db);
+  if (harness.length > 0) {
+    out.push('', '## Harness labels', '');
+    out.push(markdownTable(['Label', 'Reads', 'Position'], harness.map((l) => [l.harness?.friendly ?? l.designation, l.lines.join(' · '), l.position])));
   }
 
   const spec = deriveTestSpec(design, db, { continuityOhmsMax: parameters.continuityOhmsMax });

@@ -87,7 +87,46 @@ Each label names the ends (`Source end: J1`, `Destination end: J2`, this end fir
 carries the design's part number and revision. `preset=` picks the label stock (the A4 and
 Letter grids, or one label per page for Brady and Dymo sizes; the set is in Settings ›
 Documents, which also sets the default), and `qr=1` adds a QR code of the part number and
-revision, or of the address pattern set there (`{pn}` `{rev}` `{design}` `{label}`).
+revision, or of the address pattern set there (`{pn}` `{rev}` `{design}` `{label}`, and
+`{revShort}` `{friendly}` `{platform}` as a label template has them).
+
+### Harness labels
+
+A design can also carry labels a person placed: the one or two identification labels on the whole
+harness, as against a label per run end. They are the design's `labels`, a list of at most 8:
+
+```json
+{ "labels": [
+  { "id": "main", "at": { "segment": "w1", "end": "a", "offsetMm": 120 }, "friendly": "P1 end" },
+  { "id": "split", "at": { "mechanical": "m1" }, "lines": ["SPLITTER"], "template": "harness-id" } ] }
+```
+
+| Field | Meaning |
+| --- | --- |
+| `id` | kebab-case, unique among the design's labels |
+| `at` | where it sits: `{ segment, end, offsetMm }` (so far from the source `a` or destination `b` end of a wire run) or `{ mechanical }` (on a sleeve, mold or other mechanical part of the design) |
+| `friendly` | optional short name, at most 40 characters: usually the end it sits at |
+| `lines` | optional text of its own, at most 3 lines of 40 characters, in place of the generated lines |
+| `template` | optional label template id for this label on tape |
+
+With no `lines`, a harness label reads its `friendly` over the design's name, or the design's name
+alone. A label on a part sits where the part does: at the breakout for a breakout's mold, at the
+middle of the run the part is attached to, or at the run end landed on the connector or board it
+is attached to. A part attached to nothing has no place on the cable: its label is still listed
+and printed, and no sheet draws it (the `label-no-place` warning says so).
+
+Harness labels follow the wire labels in every label export (the CSV, the label sheet, tape and
+`.lbx`, with the id `harness:<id>`), so both print. The drawing's assembly view flags each one where
+it sits, the formboard ticks it on its run, and the build sheet lists them on the kit page (what to
+print) and on the Assembly page (what each reads and where it goes). In the editor, select a wire
+run and use **harness labels** in its label fields to add one, name it, set the end and distance,
+write its text or remove it; a label on a part is written in the design's JSON.
+
+Checks: `invalid-labels` (not the shape above, a bad id, more than 8) and `label-duplicate-id`
+refuse a save. `label-unknown-segment` and `label-unknown-mechanical` are errors: the design
+saves with the finding and cannot be released until it is cleared. `label-off-run` (a distance
+beyond the run's length), `label-too-long` and `label-no-place` are warnings. Removing a run or
+a part in the editor removes the labels placed on it.
 
 ### Brother P-touch tape (TZe)
 
@@ -103,14 +142,27 @@ tape showing through an ink-coloured square, so it scans as a normal code.
 
 What goes on the tape comes from a **label template**, data like the rest of the art: lines
 with `{headline}`, `{details}`, `{pnrev}` (and `{line2}`, `{line3}`, `{designation}`, `{end}`,
-`{pn}`, `{rev}`, `{design}`, `{label}`) tokens, a font family, size, weight and alignment per
+`{pn}`, `{rev}`, `{design}`, `{label}`, `{revShort}`, `{friendly}`, `{platform}`) tokens, a font
+family, size, weight and alignment per
 line, the separator that joins the detail lines, and the length (`auto` or mm). Built in:
-`wire-id` (the default) and `single-line`. A shop's own go in Settings › Documents › Drawing art
+`wire-id` (the default), `harness-id` (the default for a harness label: part number and short
+revision, then its lines) and `single-line`. A shop's own go in Settings › Documents › Drawing art
 (JSON) under `labelTemplates`, or in a data pack's `drawing-art.json`; they layer like other art
 (the hub's first), and a pack can name its own fonts. `template=` picks one for a download; Settings
 sets the default. A line's `family` is written to the `.lbx` as a name (P-touch Editor uses the
 fonts installed on the PC), and leads the font stack of the SVG/PNG/PDF (it shows only where the
 renderer has it); with none set, the hub's branding typeface is used.
+
+Three tokens exist so one label can stay on a harness across small changes:
+
+| Token | Gives |
+| --- | --- |
+| `{revShort}` | the revision cut to its major and minor numbers behind a `v`: `V1.1.3` and `1.1.0-PT1` give `v1.1`, `1.0` gives `v1.0`. A revision with one number keeps it (`2`, `rev 3`, `Rev6` give `v2`, `v3`, `v6`; `4-PT1.1` gives `v4`). One with no number is kept as written (`B`). The working copy gives nothing |
+| `{friendly}` | a harness label's short name; empty on a wire label |
+| `{platform}` | the value of the design's `platform/…` tag in capitals (`platform/utp` gives `UTP`), the first such tag; empty when it has none ([design tags](design-tags.md)) |
+
+A harness label on tape uses the template the download asks for (`template=`), else its own
+`template`, else the hub's default, else `harness-id`.
 
 ```json
 { "labelTemplates": { "house": { "label": "House layout", "src": "shop standard",

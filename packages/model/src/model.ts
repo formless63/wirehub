@@ -1248,6 +1248,30 @@ export const DESIGN_STATUSES: readonly DesignStatus[] = [
 ];
 
 /**
+ * Where a harness label sits: on a wire run, `offsetMm` back from one of its ends, or on a
+ * mechanical part of the design (a sleeve it is printed on or slid under, a breakout's mold).
+ */
+export type HarnessLabelPosition = { segment: string; end: 'a' | 'b'; offsetMm: number } | { mechanical: string };
+
+/**
+ * A label a person placed on the harness (`CableDesign.labels`, `harness-labels.ts`): an
+ * identification label for the whole assembly, where the wire labels (`W1-A`) are generated per
+ * run end. Its text comes from the label template it prints with (the part number, the revision,
+ * `friendly`), or from `lines` when someone wrote them.
+ */
+export interface HarnessLabel {
+  /** kebab-case, unique among the design's labels */
+  id: string;
+  at: HarnessLabelPosition;
+  /** a short name for this label, the `{friendly}` of a label template: usually the end it sits at (`P1 end`); at most 40 characters */
+  friendly?: string;
+  /** the label's own text, top to bottom (at most 3 lines of 40 characters), in place of the generated lines */
+  lines?: string[];
+  /** the tape label template this label prints with (`@wirehub/docs` label templates); absent: the print's, else the hub's, else the built-in harness layout */
+  template?: string;
+}
+
+/**
  * What a design documents. `cable` (the default when absent) is a finished cable; `subassembly`
  * is a partial build (stock cut and stripped to length, one half of a cable) that is always finished
  * into a cable and never sold on its own.
@@ -1350,6 +1374,8 @@ export interface CableDesign {
   notes?: string[];
   /** hand labour to build one cable, in minutes (the cost roll-up prices it at the organisation's rate); absent = not recorded */
   labourMinutes?: number;
+  /** the harness's own identification labels, each placed by a person (`harness-labels.ts`); absent = none */
+  labels?: HarnessLabel[];
   /** required manufacturing processes declared by hand (`processes.ts`); the ones its parts imply are derived, not stored */
   processes?: DeclaredProcess[];
   /** this design's electrical data: the current a pin carries here and rule thresholds over the organisation's (`electrical.ts`) */
