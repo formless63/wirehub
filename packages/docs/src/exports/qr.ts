@@ -6,20 +6,39 @@
  *
  * What a label encodes is the design's part number and revision
  * (`PN rev N`), or a URL built from the hub's pattern (Settings › Documents):
- * `{pn}`, `{rev}`, `{design}` and `{label}` are replaced.
+ * `{pn}`, `{rev}`, `{design}` and `{label}` are replaced, and `{revShort}` (the revision's major
+ * and minor numbers, `label-templates.ts`), `{friendly}` (a harness label's short name) and
+ * `{platform}` (the design's `platform/…` tag value). A label template can set the text instead
+ * (`LabelTemplate.qr`): the harness label layout encodes `PN v1.1`, the part number and the
+ * revision's major and minor numbers, so a patch revision does not change the code.
  */
 
 import qrcode from 'qrcode-generator';
 
-/** The default payload: the part number and revision, readable by eye as well as by a phone. */
-export function qrPayload(facts: { pn?: string; rev?: string; design?: string; label?: string }, pattern?: string): string {
+import { revShort } from './label-templates.ts';
+
+const QR_TOKEN = /\{(pn|rev|design|label|revShort|friendly|platform)\}/g;
+
+/**
+ * What a label's code says. An address `pattern` (the hub's, or the print's) wins, its tokens
+ * percent-encoded; else the label template's own `text` pattern, its tokens filled in as written
+ * (`{pn} {revShort}` gives `CBL-00001 v1.1`); else, and when that text comes out empty, the default:
+ * the part number and revision, readable by eye as well as by a phone.
+ */
+export function qrPayload(facts: { pn?: string; rev?: string; design?: string; label?: string; friendly?: string; platform?: string }, pattern?: string, text?: string): string {
   const pn = facts.pn ?? facts.design ?? '';
   const rev = facts.rev ?? '';
-  const text =
-    pattern !== undefined && pattern.trim() !== ''
-      ? pattern.replace(/\{(pn|rev|design|label)\}/g, (_, key: 'pn' | 'rev' | 'design' | 'label') => encodeURIComponent(({ pn, rev, design: facts.design ?? '', label: facts.label ?? '' })[key]))
-      : `${pn}${rev === '' || rev === '—' ? '' : ` rev ${rev}`}`;
-  return text.replace(/[^\x20-\x7e]/g, '?').slice(0, 200);
+  const values = { pn, rev, design: facts.design ?? '', label: facts.label ?? '', revShort: revShort(rev), friendly: facts.friendly ?? '', platform: facts.platform ?? '' };
+  const usual = `${pn}${rev === '' || rev === '—' ? '' : ` rev ${rev}`}`;
+  let out = usual;
+  if (pattern !== undefined && pattern.trim() !== '') out = pattern.replace(QR_TOKEN, (_, key: keyof typeof values) => encodeURIComponent(values[key]));
+  else if (text !== undefined && text.trim() !== '') {
+    // the working copy's dash is no revision
+    const plain = { ...values, rev: rev === '—' ? '' : rev };
+    const filled = text.replace(QR_TOKEN, (_, key: keyof typeof plain) => plain[key]).replace(/\s+/g, ' ').trim();
+    if (filled !== '') out = filled;
+  }
+  return out.replace(/[^\x20-\x7e]/g, '?').slice(0, 200);
 }
 
 /** The dark modules as rows of booleans (a quiet zone is the caller's). */

@@ -9,7 +9,7 @@
  */
 
 import { spell } from '@wirehub/model';
-import { deriveLabels, labelsHtml } from '../exports/labels.ts';
+import { deriveHarnessLabels, deriveRunLabels, harnessLabelsHtml, labelsHtml, type WireLabel } from '../exports/labels.ts';
 import { resolveTestParameters, type TestParameters } from '../exports/test-params.ts';
 import { findWire, placedDesign, stockScreens, resolveTerminal, terminalKey, validateDesign, type CableDesign, type Db, endName } from '@wirehub/model';
 import { catalogDepictions, type DepictionSource } from '@wirehub/layout';
@@ -125,6 +125,15 @@ function pullList(bom: BomSheet): string {
     })
     .join('');
   return `<table class="cs-cut cs-pull"><thead><tr><th></th><th class="cs-num">Qty</th><th>Part</th><th>Description</th><th>Where</th></tr></thead><tbody>${body}</tbody></table>`;
+}
+
+/** The kit's harness labels: one of each to print, by the name the bench knows it and what it reads. */
+function labelPullList(labels: readonly WireLabel[]): string {
+  if (labels.length === 0) return '';
+  const body = labels
+    .map((l) => `<tr><td><span class="cs-check"></span></td><td class="cs-num">1</td><td>${escapeHtml(l.harness?.friendly ?? l.designation)}</td><td>${escapeHtml(l.lines.join(' · '))}</td></tr>`)
+    .join('');
+  return `<table class="cs-cut cs-pull" data-labels="harness-kit"><thead><tr><th></th><th class="cs-num">Qty</th><th>Label</th><th>Reads</th></tr></thead><tbody>${body}</tbody></table>`;
 }
 
 function cutList(design: CableDesign, db: Db, header: SheetHeader, supplied: readonly SuppliedEnd[]): string {
@@ -366,8 +375,10 @@ function assemblyPage(n: number, bench: Bench, design: CableDesign, db: Db, supp
     const steps = assemblySteps(design, db, end, sets, wire);
     return `<div>${block(end.side === 'a' ? 'Source end' : 'Destination end', `${setHtml}${stepsHtml(steps)}`)}</div>`;
   });
-  const labels = block('Wire labels', labelsHtml(deriveLabels(design, db)));
-  return `${stage(n, 'Assembly', 'shells, hardware, strain relief')}<div class="cs-cols">${cols.join('')}</div>${labels}`;
+  const labels = block('Wire labels', labelsHtml(deriveRunLabels(design, db)));
+  // the harness's own labels: fitted last, each where the design places it
+  const harness = block('Harness labels', harnessLabelsHtml(deriveHarnessLabels(design, db)));
+  return `${stage(n, 'Assembly', 'shells, hardware, strain relief')}<div class="cs-cols">${cols.join('')}</div>${labels}${harness}`;
 }
 
 /* ------------------------------------------------------------------ *
@@ -558,6 +569,7 @@ export function benchSheetBody(design: CableDesign, db: Db, options: BenchSheetO
   const kit = [
     block('Sub-assemblies — build each to its own sheet first', subassembliesHtml(design, db)),
     block('Parts to pull', pullList(bom)),
+    block('Harness labels', labelPullList(deriveHarnessLabels(design, db))),
     block('Tools', toolsHtml(design, db)),
     block(supplied.length > 0 ? 'Cut and stock' : 'Cut', cutList(design, db, header, supplied)),
     `<div class="cs-cols">${prep}${block('Solder', stepsHtml([solderStep(db)]))}</div>`,

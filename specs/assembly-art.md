@@ -117,6 +117,14 @@ breakouts, BOM, lengths) plus the design's mechanical instances, so the two can 
   outline". Its balloon stands over the column (an upper leg) or under it (a lower leg), with its
   part number beside it when it has one; on a separate lead, on the lead's far side from the cable.
   A mold on the trunk is listed but not drawn (the cable is not to scale).
+- **Harness labels.** A label a person placed on the harness (`CableDesign.labels`,
+  `Drawing.labels`) is a small flag across the cable, a leg or a lead where it sits, with its name
+  over it (its `friendly`, else its id in capitals). On a leg or a lead the flag stands at the
+  label's share of the run's length from the end it is measured from. The cable is not to scale, so
+  on the cable the share places the flag between the two ends in the same order, never under the
+  part at an end (it is held between a tenth and nine tenths of the band) and never on the break
+  mark. A label on a part (`at: { mechanical }`) is drawn where the part sits on its run; one whose
+  part is attached to nothing on the cable is not drawn. A design with no labels draws as before.
 - **Detail.** Where the lower half is free, a breakout is drawn again larger, each line leaving it
   in order, named by colour and plug ("Green to P2").
 - **Rings.** A fill with role `ring` (RCA, BNC) is painted, in this order, with the ring colour set

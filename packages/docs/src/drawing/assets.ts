@@ -62,7 +62,7 @@ export interface TitleBlockText {
   labelPreset?: string;
   /** a QR code on each wire label (the part number and revision, or the URL pattern below); unset = none */
   labelQr?: boolean;
-  /** the QR's URL pattern, `{pn}` `{rev}` `{design}` `{label}`; unset = the part number and revision as text */
+  /** the QR's URL pattern, `{pn}` `{rev}` `{design}` `{label}` `{revShort}` `{friendly}` `{platform}`; unset = the part number and revision as text */
   labelQrUrl?: string;
   /** the tape label template (`exports/label-templates.ts`, a built-in or a registered id); unset = the default */
   labelTemplate?: string;

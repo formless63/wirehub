@@ -13,6 +13,13 @@
  * attributes (bil-lbx, MIT), and the `.lbx` paper values of tapes other than 12 mm (`label-presets.ts`).
  * A QR on a light-ink-on-dark tape is left out of the `.lbx` (Editor would print it as a negative),
  * the preview and PDF still show it.
+ *
+ * A template's side column is a `text:text` object like the lines, turned by its object style's
+ * `angle`. Inferred, with no Editor-written file of a turned object in hand: that `angle="90"` is a
+ * quarter turn anticlockwise (the text reading from the bottom edge of the tape to the top), and
+ * that a turned object's `x`, `y`, `width` and `height` are its box as it sits on the label. If
+ * Editor shows the column the other way up or lying along the tape, those two readings are the
+ * ones to check.
  */
 
 import { registeredBrandFont, registeredTitleBlock } from '../drawing/assets.ts';
@@ -66,10 +73,10 @@ const NS = {
   'xmlns:cable': 'http://schemas.brother.info/ptouch/2007/lbx/cable',
 };
 
-const objectStyle = (x: number, y: number, w: number, h: number, name: string): string =>
+const objectStyle = (x: number, y: number, w: number, h: number, name: string, angle = 0): string =>
   el(
     'pt:objectStyle',
-    { x: ptv(x), y: ptv(y), width: ptv(w), height: ptv(h), backColor: '#FFFFFF', backPrintColorNumber: '0', ropMode: 'COPYPEN', angle: '0', anchor: 'TOPLEFT', flip: 'NONE' },
+    { x: ptv(x), y: ptv(y), width: ptv(w), height: ptv(h), backColor: '#FFFFFF', backPrintColorNumber: '0', ropMode: 'COPYPEN', angle: String(angle), anchor: 'TOPLEFT', flip: 'NONE' },
     el('pt:pen', { style: 'NULL', widthX: '0.5pt', widthY: '0.5pt', color: '#000000', printColorNumber: '1' }),
     el('pt:brush', { style: 'NULL', color: '#000000', printColorNumber: '1', id: '0' }),
     el('pt:expanded', { objectName: name, ID: '0', lock: '0', templateMergeTarget: 'LABELLIST', templateMergeType: 'NONE', templateMergeID: '0', linkStatus: 'NONE', linkID: '0' }),
@@ -97,6 +104,35 @@ function textObject(row: TapeLayout['rows'][number], layout: TapeLayout, index: 
     el('text:textStyle', { vertical: 'false', nullBlock: 'false', charSpace: '0', lineSpace: '0', orgPoint: ptv(row.sizePt), combinedChars: 'false' }),
     text('pt:data', row.text),
     el('text:stringItem', { charLen: [...row.text].length }, fontInfo()),
+  );
+}
+
+/** A quarter turn anticlockwise, in the object style's `angle` (inferred, see the file comment). */
+const SIDE_ANGLE = 90;
+
+/** The side column: one text object in the column's box, turned to read from the bottom edge to the top. */
+function sideObject(layout: TapeLayout, marginPt: number, bandTop: number): string | undefined {
+  const side = layout.side;
+  if (side === undefined) return undefined;
+  const family = side.family ?? registeredBrandFont()?.regular.family ?? FALLBACK_FAMILY;
+  const fontInfo = (): string =>
+    el(
+      'text:ptFontInfo',
+      {},
+      el('text:logFont', { name: family, width: '0', italic: 'false', weight: side.bold ? '700' : '400', charSet: '0', pitchAndFamily: '2' }),
+      el('text:fontExt', { effect: 'NOEFFECT', underline: '0', strikeout: '0', size: ptv(side.sizePt), orgSize: '28.8pt', textColor: '#000000', textPrintColorNumber: '1' }),
+    );
+  return el(
+    'text:text',
+    {},
+    objectStyle(side.x * PT_PER_MM, marginPt + (side.top - bandTop) * PT_PER_MM, side.width * PT_PER_MM, side.height * PT_PER_MM, 'Side', SIDE_ANGLE),
+    fontInfo(),
+    // the size is already the one that fits the band: nothing for Editor to stretch or shrink
+    el('text:textControl', { control: 'FREE', clipFrame: 'false', aspectNormal: 'true', shrink: false, autoLF: 'false', avoidImage: 'false' }),
+    el('text:textAlign', { horizontalAlignment: 'CENTER', verticalAlignment: 'CENTER', inLineAlignment: 'BASELINE' }),
+    el('text:textStyle', { vertical: 'false', nullBlock: 'false', charSpace: '0', lineSpace: '0', orgPoint: ptv(side.sizePt), combinedChars: 'false' }),
+    text('pt:data', side.text),
+    el('text:stringItem', { charLen: [...side.text].length }, fontInfo()),
   );
 }
 
@@ -142,7 +178,8 @@ export function lbxParts(label: WireLabel, preset: LabelPreset, options: LabelSh
   if (layout.qrNote !== undefined) notes.push(layout.qrNote);
   const qr = qrObject(layout, margin, layout.bandTop);
   if (layout.qr !== undefined && qr === undefined) notes.push('QR left out of the .lbx: on light ink over dark tape P-touch would print it as a negative. The preview and PDF show it.');
-  const objects = [...layout.rows.map((r, i) => textObject(r, layout, i, margin, layout.bandTop)), ...(qr === undefined ? [] : [qr])];
+  const side = sideObject(layout, margin, layout.bandTop);
+  const objects = [...(side === undefined ? [] : [side]), ...layout.rows.map((r, i) => textObject(r, layout, i, margin, layout.bandTop)), ...(qr === undefined ? [] : [qr])];
   const dark = isDarkTape(tape);
   const paper = el('style:paper', {
     media: '0',

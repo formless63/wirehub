@@ -9,7 +9,20 @@
  */
 
 export * from './model.ts';
-export { DESIGN_TAG, MAX_DESIGN_TAGS, cleanTags, isDesignTag, retagDesign, withDesignTags } from './design-tags.ts';
+export { DESIGN_TAG, MAX_DESIGN_TAGS, cleanTags, isDesignTag, retagDesign, tagValue, withDesignTags } from './design-tags.ts';
+export {
+  HARNESS_LABEL_ID,
+  HARNESS_LABEL_LINES,
+  HARNESS_LABEL_LINE_LENGTH,
+  MAX_HARNESS_LABELS,
+  harnessLabelIssues,
+  harnessLabelLines,
+  harnessLabelPlace,
+  harnessLabelsOf,
+  nextHarnessLabelId,
+  withHarnessLabels,
+} from './harness-labels.ts';
+export type { HarnessLabelPlace } from './harness-labels.ts';
 export { AMPACITY_SRC, DEFAULT_AMPACITY, DEFAULT_ELECTRICAL_RULES, ampacityOfArea, electricalIssues, designElectricalProblems, electricalReport, electricalRulesProblems } from './electrical.ts';
 export type { AmpacityRow, ContactRow, DbRules, DesignElectrical, ElectricalReport, ElectricalRow, ElectricalRules } from './electrical.ts';
 export { costIssues, costingRulesProblems, costUnit, isCurrencyCode, planningPrice, unitPriceAt } from './cost.ts';

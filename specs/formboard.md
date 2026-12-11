@@ -48,6 +48,7 @@ everything drawn.
 | **Connector** glyph and name | the instances joined to a free end by a joint (connectors, boards, components) | beyond the end, outward along the run; label is the connector's `label` or its id in capitals, and the definition's name |
 | **Mold** glyph | a breakout's mechanical part | at the breakout point, named after the part (or the breakout's role) and any housed connectors |
 | **Label marker** `W1-A` | `deriveLabels`: one per end of every run | a tick across the run at the label's `offsetMm` from that end |
+| **Harness label marker** | `deriveLabels`: one per harness label the design places (`CableDesign.labels`) that sits on a run of the board; the marker carries the label's `id` | a tick of the same kind where the label sits (its distance from its end, held within the run), named by the label's `friendly`, else its id in capitals |
 | **Sleeve** or **tape** | a mechanical instance with `attachedTo` a connector whose definition names heat-shrink, a sleeve or tape | a band along the run from that connector's end, the length the part's name gives ("40 mm long") else 25 mm and a note |
 
 **Captions keep clear.** Every caption (a peg's name, a label tick's name, a connector's name and
