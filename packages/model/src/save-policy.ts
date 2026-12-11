@@ -26,6 +26,7 @@ export const INTEGRITY_CODES: ReadonlySet<string> = new Set([
   // fields whose shape every reader relies on
   'invalid-tags',
   'invalid-labour',
+  'invalid-wire-labels',
   'invalid-processes',
   'invalid-extensions',
   'invalid-electrical',

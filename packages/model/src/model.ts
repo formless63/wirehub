@@ -1264,6 +1264,26 @@ export function designKind(design: { kind?: DesignKind }): DesignKind {
 }
 
 /**
+ * Whether the generated wire labels are printed: the marker at each end of each run (`W1-A`,
+ * `W1-B`) that the documents derive. `off` leaves them out of every document that lists or
+ * draws them; text someone wrote for an end or a core is authored and still prints.
+ */
+export type WireLabelsMode = 'on' | 'off';
+
+export const WIRE_LABELS_MODES: readonly WireLabelsMode[] = ['on', 'off'];
+
+/**
+ * A design with its generated wire labels set on or off, or (`undefined`) left to the hub's
+ * setting. The key sits before `src`, where the design's other build-level fields are.
+ */
+export function withWireLabels<T extends { wireLabels?: WireLabelsMode }>(design: T, mode: WireLabelsMode | undefined): T {
+  const { wireLabels: _old, ...rest } = design;
+  if (mode === undefined) return rest as T;
+  if (!('src' in rest)) return { ...rest, wireLabels: mode } as T;
+  return Object.fromEntries(Object.entries(rest).flatMap(([key, value]) => (key === 'src' ? [['wireLabels', mode], [key, value]] : [[key, value]]))) as T;
+}
+
+/**
  * A record's status in the old vocabulary: its `lifecycle` mapped back when it has one, else its
  * `status`, else `active` (`items.ts` holds the mapping). For code not yet moved to `lifecycleOf`.
  */
@@ -1350,6 +1370,8 @@ export interface CableDesign {
   notes?: string[];
   /** hand labour to build one cable, in minutes (the cost roll-up prices it at the organisation's rate); absent = not recorded */
   labourMinutes?: number;
+  /** the generated wire labels (`W1-A`, `W1-B`) on or off for this design; absent = the hub's setting, else on */
+  wireLabels?: WireLabelsMode;
   /** required manufacturing processes declared by hand (`processes.ts`); the ones its parts imply are derived, not stored */
   processes?: DeclaredProcess[];
   /** this design's electrical data: the current a pin carries here and rule thresholds over the organisation's (`electrical.ts`) */

@@ -5,7 +5,7 @@
  * that their controls dispatch the intended edit — no markup snapshots.
  */
 
-import type { Db } from '@wirehub/model';
+import { withWireLabels, type Db } from '@wirehub/model';
 import type { DepictionSource } from '@wirehub/render-svg';
 import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import type { JSX, ReactNode } from 'react';
@@ -13,6 +13,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { EditorContext } from '../src/context.ts';
 import { deriveFlow, type EditorNode } from '../src/derive.ts';
+import { choose } from './choose.ts';
 import { diskDepictions, loadDbFromDisk, loadDesignFromDisk } from './fixture.ts';
 import { NotesPanel, floatingEndNote } from '../src/panels/Notes.tsx';
 import { IssuesPanel, NetsPanel, TracePanel } from '../src/panels/Derived.tsx';
@@ -119,6 +120,24 @@ describe('derived panels', () => {
       fireEvent.blur(first);
       expect(dispatch).toHaveBeenLastCalledWith({ type: 'set-notes', notes: ['reworded', ...notes.slice(1)] });
     }
+  });
+
+  it('sets the design\'s generated wire labels on or off, and hands them back to the hub setting', async () => {
+    const pick = (text: string): Promise<void> => choose(screen.getByRole('combobox', { name: 'Wire labels' }), text);
+    const base = initialEditorState(loadDesignFromDisk('de9-terminal-board'), db);
+    const first = harness(base, <NotesPanel state={base} />);
+    render(first.ui);
+    expect(screen.getByRole('combobox', { name: 'Wire labels' }).textContent).toContain('Hub setting');
+    await pick('Off');
+    expect(first.dispatch).toHaveBeenLastCalledWith({ type: 'apply-design', design: withWireLabels(base.design, 'off'), description: 'turned the wire labels off' });
+    cleanup();
+
+    const off = initialEditorState(withWireLabels(base.design, 'off'), db);
+    const second = harness(off, <NotesPanel state={off} />);
+    render(second.ui);
+    expect(screen.getByRole('combobox', { name: 'Wire labels' }).textContent).toContain('Off');
+    await pick('Hub setting');
+    expect(second.dispatch).toHaveBeenLastCalledWith({ type: 'apply-design', design: base.design, description: 'left the wire labels to the hub setting' });
   });
 
   it('traces from the selected terminal', () => {

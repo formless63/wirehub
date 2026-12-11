@@ -47,7 +47,7 @@ everything drawn.
 | **Peg** `P1`, `P2` ... | one per free end and one per breakout, numbered in drawing order | at the end point or breakout point; coordinates are listed on the overview, in mm from the board corner |
 | **Connector** glyph and name | the instances joined to a free end by a joint (connectors, boards, components) | beyond the end, outward along the run; label is the connector's `label` or its id in capitals, and the definition's name |
 | **Mold** glyph | a breakout's mechanical part | at the breakout point, named after the part (or the breakout's role) and any housed connectors |
-| **Label marker** `W1-A` | `deriveLabels`: one per end of every run | a tick across the run at the label's `offsetMm` from that end |
+| **Label marker** `W1-A` | `deriveLabels`: one per end of every run; none where the generated wire labels are off (`wireLabelsMode`), the run keeping its `Wn` (`runDesignations`) | a tick across the run at the label's `offsetMm` from that end |
 | **Sleeve** or **tape** | a mechanical instance with `attachedTo` a connector whose definition names heat-shrink, a sleeve or tape | a band along the run from that connector's end, the length the part's name gives ("40 mm long") else 25 mm and a note |
 
 **Captions keep clear.** Every caption (a peg's name, a label tick's name, a connector's name and

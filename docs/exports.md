@@ -89,6 +89,14 @@ Letter grids, or one label per page for Brady and Dymo sizes; the set is in Sett
 Documents, which also sets the default), and `qr=1` adds a QR code of the part number and
 revision, or of the address pattern set there (`{pn}` `{rev}` `{design}` `{label}`).
 
+The generated labels can be switched off, for a shop that marks a harness another way. Settings ›
+Documents › **Generated wire labels** sets it for the hub, and a design's **Wire labels** choice
+(its `wireLabels` field, `on` or `off`) overrides that either way; with neither set they print.
+Off leaves the generated labels out of the label sheet, the tape and `.lbx` exports, the CSV, the
+build sheet's Assembly page and the formboard's label markers. Text written for an end (`endLabels`)
+or for a core (`coreLabels`) is authored, so those labels still print. A run keeps its `W<n>`
+designation on the other documents.
+
 ### Brother P-touch tape (TZe)
 
 `preset=tze-<width>-<code>` is a Brother TZe laminated tape: widths 3.5, 6, 9, 12, 18, 24 and 36

@@ -7,9 +7,15 @@
  * is `W<n>-A` or `W<n>-B` (`a` = source side, `b` = destination side), and its
  * label also names what the end connects to. Same design, same labels.
  * Runs the contract manufacturer supplies terminated are not labelled here.
+ *
+ * The generated labels can be switched off (`wireLabelsMode`: the design's
+ * `wireLabels`, else the hub's setting, else on). Off drops every generated
+ * label; an end whose text someone wrote (`endLabels`) and a core someone named
+ * (`coreLabels`) are authored, and still print. A run keeps its designation
+ * either way (`runDesignations`), so the other documents name it as before.
  */
 
-import { findWire, resolveElementPath, type CableDesign, type Db } from '@wirehub/model';
+import { findWire, resolveElementPath, type CableDesign, type Db, type WireLabelsMode } from '@wirehub/model';
 
 import { trunkSegment } from '../drawing/model.ts';
 import { suppliedEnds } from '../supplied.ts';
@@ -64,8 +70,25 @@ function connectedTo(design: CableDesign, segment: string, end: 'a' | 'b'): stri
   return [...out].sort(compareStrings);
 }
 
-/** One label per end of every wire run, in designation order, `a` before `b`. */
+/** Whether the generated run labels print: the design's own setting, else the hub's, else on. */
+export function wireLabelsMode(design: CableDesign): WireLabelsMode {
+  return design.wireLabels ?? registeredTitleBlock().wireLabels ?? 'on';
+}
+
+/** The designation of every labelled run (`W1`, or the run's own label), whether or not its labels print. */
+export function runDesignations(design: CableDesign, db: Db): Map<string, string> {
+  return new Map(labelsOf(design, db, true).map((label) => [label.segment, label.designation]));
+}
+
+/**
+ * One label per end of every wire run, in designation order, `a` before `b`. With the generated
+ * labels off (`wireLabelsMode`), only the ends and cores someone wrote text for.
+ */
 export function deriveLabels(design: CableDesign, db: Db): WireLabel[] {
+  return labelsOf(design, db, wireLabelsMode(design) === 'on');
+}
+
+function labelsOf(design: CableDesign, db: Db, generated: boolean): WireLabel[] {
   const trunk = trunkSegment(design, db)?.id;
   const covered = new Set(suppliedEnds(design, db).flatMap((s) => [...s.covers]));
   const order = [
@@ -86,6 +109,7 @@ export function deriveLabels(design: CableDesign, db: Db): WireLabel[] {
       const there = connectedTo(design, segment.id, end === 'a' ? 'b' : 'a').map((i) => designationOf(design, i));
       // an end's own text replaces the generated lines (at most 3 of 40 characters)
       const own = (segment.endLabels?.[end] ?? []).map((l) => l.trim()).filter((l) => l !== '').slice(0, 3).map((l) => l.slice(0, 40));
+      if (!generated && own.length === 0) continue;
       labels.push({
         id: `${segment.id}/${end}`,
         segment: segment.id,

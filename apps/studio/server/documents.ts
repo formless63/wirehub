@@ -819,7 +819,7 @@ async function renderFor(deps: DocumentDeps, id: string, loaded: Loaded, section
   const costed = (section === 'documents' && (name === 'bom' || name === 'build-sheet')) || (section === 'exports' && (name === 'bom.csv' || name === 'production.xlsx'));
   const pricing = !revision && costed ? await livePricing(deps.offers, new Date().toISOString().slice(0, 10)) : undefined;
   // the title block's organisation, logo and notes: the sheets the browser draws with them
-  const branding = section === 'documents' && (name === 'drawing' || name === 'build-sheet' || name === 'bom' || name === 'test-spec' || name === 'formboard' || name === 'schematic' || name === 'labels') || (section === 'exports' && (name === 'labels.lbx' || name === 'labels.svg')) ? await brandingOf(deps, loaded.db) : undefined;
+  const branding = section === 'documents' && (name === 'drawing' || name === 'build-sheet' || name === 'bom' || name === 'test-spec' || name === 'formboard' || name === 'schematic' || name === 'labels') || (section === 'exports' && (name === 'labels.lbx' || name === 'labels.svg' || name === 'labels.csv')) ? await brandingOf(deps, loaded.db) : undefined;
   // the drawing's revision table: the saved revisions up to the one printed
   const revisions = section === 'documents' && name === 'drawing' ? await revisionRows(deps, id, loaded.target) : undefined;
 

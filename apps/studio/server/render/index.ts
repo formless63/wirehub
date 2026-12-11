@@ -291,7 +291,7 @@ export async function renderDocument(request: DocumentRequest): Promise<Document
   };
   /** the label sheet's pages, each framed */
   const labelPages = (): string[] => {
-    const labels = withBranding(undefined, () => deriveLabels(design, db));
+    const labels = withBranding(request.branding, () => deriveLabels(design, db));
     const count = labelSheetPages(labels.length, options);
     return withBranding(request.branding, () => {
       const frame = frameOf('LABELS', 'portrait', 'strip');
@@ -341,7 +341,8 @@ export async function renderDocument(request: DocumentRequest): Promise<Document
     }
     if (format === 'csv') {
       const id = { 'build-sheet': 'wire-list.csv', bom: 'bom.csv', 'test-spec': 'continuity.csv', labels: 'labels.csv' }[kind as 'bom'];
-      const made = withBranding(undefined, () => baseExport(id)!.render(design, db, options));
+      // the label list reads the hub's wire labels switch from the branding; the other tables read nothing from it
+      const made = withBranding(kind === 'labels' ? request.branding : undefined, () => baseExport(id)!.render(design, db, options));
       return { ok: true, output: { ...made, fileName: `${stem(request)}.csv` } };
     }
     switch (kind) {

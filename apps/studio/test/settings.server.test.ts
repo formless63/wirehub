@@ -164,6 +164,20 @@ describe('branding settings', () => {
     expect(cleared.body).not.toHaveProperty('labelQr');
   });
 
+  it('keeps the generated wire labels switched off, stores nothing for on, and refuses what is neither', async () => {
+    const { deps: d } = deps();
+    const tag = (await get(d)).headers!.ETag!;
+    const saved = await put(d, { wireLabels: 'off' }, tag);
+    expect(saved.status, JSON.stringify(saved.body)).toBe(200);
+    expect(saved.body).toMatchObject({ wireLabels: 'off' });
+    const next = (await get(d)).headers!.ETag!;
+    expect((await put(d, { wireLabels: 'never' }, next)).status).toBe(400);
+    expect((await put(d, { wireLabels: false }, next)).status).toBe(400);
+    const on = await put(d, { wireLabels: 'on' }, next);
+    expect(on.status).toBe(200);
+    expect(on.body).not.toHaveProperty('wireLabels');
+  });
+
   it('keeps the tape label layout and printer, and the hub\'s own label templates in its art (cs-gqbj)', async () => {
     const { deps: d } = deps();
     const tag = (await get(d)).headers!.ETag!;

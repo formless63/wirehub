@@ -12,7 +12,7 @@
 import { IconPlus, IconTrash } from '@tabler/icons-react';
 import { useEffect, useState, type JSX } from 'react';
 
-import { DESIGN_KIND_LABELS, DESIGN_KINDS, LIFECYCLE_LABELS, designKind, humanizeNote, lifecycleOf, withLifecycle, type DesignKind, type Sourcing } from '@wirehub/model';
+import { DESIGN_KIND_LABELS, DESIGN_KINDS, LIFECYCLE_LABELS, designKind, humanizeNote, lifecycleOf, withLifecycle, withWireLabels, type DesignKind, type Sourcing } from '@wirehub/model';
 
 import { classes, useEditorApi } from '../context.ts';
 import { SourcingFields, withSourcing } from './SourcingFields.tsx';
@@ -152,6 +152,17 @@ export function NotesPanel({ state }: { state: EditorState }): JSX.Element {
             if (next === designKind(state.design)) return;
             const { kind: _old, ...rest } = state.design;
             dispatch({ type: 'apply-design', design: next === 'cable' ? rest : { ...rest, kind: next as DesignKind }, description: `marked the design as a ${DESIGN_KIND_LABELS[next as DesignKind].toLowerCase()}` });
+          }}
+        />
+        <Choice
+          label="Wire labels"
+          say="The marker generated for each end of each wire run (W1-A, W1-B) on the build sheet, the formboard and the label exports. Off leaves them out of this design; label text written for an end or a core still prints. Hub setting follows Settings, Documents."
+          value={state.design.wireLabels ?? ''}
+          choices={[{ value: '', label: 'Hub setting' }, { value: 'on', label: 'On' }, { value: 'off', label: 'Off' }]}
+          onChange={(next) => {
+            const mode = next === 'on' || next === 'off' ? next : undefined;
+            if (mode === state.design.wireLabels) return;
+            dispatch({ type: 'apply-design', design: withWireLabels(state.design, mode), description: mode === undefined ? 'left the wire labels to the hub setting' : `turned the wire labels ${mode}` });
           }}
         />
         <label className="cs-field" title="Free tags (comma-separated) the hub's validation rules can select designs by, such as mil-spec or export.">

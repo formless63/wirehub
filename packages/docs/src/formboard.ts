@@ -30,7 +30,7 @@ import { PAPER_IDS, frameGeometry, frameSpecFor, frameSvgGroup, paperSize, plexF
 import { textWidth } from './drawing/render.ts';
 import { trunkSegment } from './drawing/model.ts';
 import type { DrawingMeta } from './drawing/model.ts';
-import { deriveLabels } from './exports/labels.ts';
+import { deriveLabels, runDesignations } from './exports/labels.ts';
 import { Occupied, placeFirstFree, rotatedRect, shiftIntoView, thickLine, type Poly, type Pt, type View } from './formboard-labels.ts';
 import { suppliedEnds } from './supplied.ts';
 import { compareStrings, escapeHtml } from './text.ts';
@@ -320,9 +320,10 @@ export function deriveFormboard(given: CableDesign, givenDb: Db, options: Formbo
     nextY = extent() + 120;
   }
 
-  // designations come from the wire labels so the sheet and the label sheet agree
+  // designations come from the wire labels so the sheet and the label sheet agree; a run keeps
+  // its designation when the generated labels are off, and only its markers go
   const labels = deriveLabels(design, db);
-  const designations = new Map(labels.map((l) => [l.segment, l.designation]));
+  const designations = runDesignations(design, db);
   for (const run of runs) {
     run.designation = designations.get(run.segment) ?? run.segment.toUpperCase();
     if (covered.has(run.segment)) notes.push(`${run.segment} arrives terminated from the supplier; it is drawn for layout only.`);

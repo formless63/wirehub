@@ -161,6 +161,8 @@ export interface BrandingRecord {
   /** the tape label template (a built-in or a `drawing-art.json` template id) and the P-touch printer written into `.lbx` files (`LBX_PRINTERS` id); unset = the default template, a generic printer */
   labelTemplate?: string;
   labelPrinter?: string;
+  /** the generated wire labels (`W1-A`, `W1-B`) off for every design that does not set its own `wireLabels`; unset = on */
+  wireLabels?: 'off';
   /** the title block's three-line general note */
   notes?: [string, string, string];
   /** the title block's tolerance table: up to five label/value rows */
@@ -657,6 +659,11 @@ export async function handleSettingsRequest(method: string, parts: string[], bod
   if (input['labelPrinter'] !== undefined && input['labelPrinter'] !== null && input['labelPrinter'] !== '') {
     if (typeof input['labelPrinter'] !== 'string' || !LBX_PRINTER_IDS.includes(input['labelPrinter'])) return fail(400, `labelPrinter must be one of ${LBX_PRINTER_IDS.join(', ')}.`);
     next.labelPrinter = input['labelPrinter'];
+  }
+  // the generated wire labels: on unless switched off (a design's own `wireLabels` overrides it either way)
+  if (input['wireLabels'] !== undefined && input['wireLabels'] !== null && input['wireLabels'] !== '') {
+    if (input['wireLabels'] !== 'on' && input['wireLabels'] !== 'off') return fail(400, 'wireLabels must be one of on, off.');
+    if (input['wireLabels'] === 'off') next.wireLabels = 'off';
   }
   if (input['labelQr'] !== undefined && input['labelQr'] !== null && typeof input['labelQr'] !== 'boolean') return fail(400, 'labelQr is true or false.');
   if (input['labelQr'] === true) next.labelQr = true;

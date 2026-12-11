@@ -56,6 +56,7 @@ type Draft = Record<(typeof FIELDS)[number]['key'], string> & {
   labelTemplate: string;
   labelPrinter: string;
   labelQr: boolean;
+  wireLabels: 'on' | 'off';
   notes: [string, string, string];
   tolerances: [string, string][];
 };
@@ -78,6 +79,7 @@ const draftOf = (view: BrandingView | undefined): Draft => ({
   labelTemplate: view?.labelTemplate ?? '',
   labelPrinter: view?.labelPrinter ?? '',
   labelQr: view?.labelQr === true,
+  wireLabels: view?.wireLabels === 'off' ? 'off' : 'on',
   labelQrUrl: view?.labelQrUrl ?? '',
   notes: [view?.notes?.[0] ?? '', view?.notes?.[1] ?? '', view?.notes?.[2] ?? ''],
   tolerances: DEFAULT_TOLERANCES.map((_, i) => [view?.tolerances?.[i]?.[0] ?? '', view?.tolerances?.[i]?.[1] ?? ''] as [string, string]),
@@ -287,6 +289,16 @@ export function SettingsRoute(): JSX.Element {
                 disabled={readOnly}
                 onValueChange={(value) => setDraft({ ...draft, titleBlock: value === 'default' ? '' : (value as TitleBlockStandard) })}
                 options={[{ value: 'default', label: 'Follow the paper' }, ...TITLE_BLOCK_STANDARDS.map((id) => ({ value: id, label: TITLE_BLOCKS[id].label }))]}
+              />
+            </div>
+            <div className="settings-row">
+              <span className="settings-row-label"><span>Generated wire labels</span><HelpTip label="About generated wire labels">The marker generated for each end of each wire run (W1-A, W1-B), on the build sheet, the formboard and the label exports. Off leaves them out; label text written for an end or a core still prints. A design can set its own.</HelpTip></span>
+              <Select
+                aria-label="Generated wire labels"
+                value={draft.wireLabels}
+                disabled={readOnly}
+                onValueChange={(value) => setDraft({ ...draft, wireLabels: value === 'off' ? 'off' : 'on' })}
+                options={[{ value: 'on', label: 'On' }, { value: 'off', label: 'Off' }]}
               />
             </div>
             <div className="settings-row">
