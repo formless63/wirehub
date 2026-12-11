@@ -132,6 +132,26 @@ the version you read:
 - **`?dryRun=1`**: run a write up to its commit and see what would change, with nothing written
   (the routes that can preview are marked in the OpenAPI document).
 
+## Connector renders
+
+A CAD exporter can give a connector, or a connector body, pictures of the real part, which the
+bench build sheet then draws its wires onto. The hub does not render a model itself: export the
+picture from the CAD tool and send it.
+
+- **`POST /api/v1/depictions/:id/render-wire-side`** (also `render-mating`, `render-iso`) with
+  a `catalog:write` token: the file as multipart form data, or JSON `{ "fileName", "data" }`
+  with the bytes in base64. PNG or SVG, at most 4 MB and 4096 pixels a side. The file is
+  judged by its bytes, not its name; a PNG is stored without its metadata, and an SVG is stored
+  with anything that runs or loads from outside removed.
+- **`PUT /api/v1/depictions/:id/anchors`** with `{ "anchorFrame": "render-wire-side",
+  "pinAnchors": { "1": { "x": 212, "y": 304 } } }`: where each cavity sits in the picture, in
+  pixels from its top-left corner (viewBox units for an SVG). Send every cavity a wire can land
+  in: the build sheet uses the picture only when each landed cavity has an anchor, and draws
+  the connector's face otherwise.
+- **`GET /api/v1/depictions/:id`** lists the views a part has and their anchors.
+
+Both writes take `?dryRun=1`, and a refusal says what to change with nothing written.
+
 ## Agents
 
 Agents use the same API through MCP (`docs/mcp.md`): `search_library`, `list_items`, `get_structure`,

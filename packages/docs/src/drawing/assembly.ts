@@ -376,7 +376,20 @@ export function assemblyMarkup(drawing: Drawing, design: CableDesign, db: Db, si
   return typeof out === 'string' ? out : undefined;
 }
 
-function layoutAssembly(drawing: Drawing, design: CableDesign, db: Db, size: { width: number; height: number }, band?: AssemblyBand): string | { markup: string; scale: number } | undefined {
+/**
+ * The illustration as a figure on another sheet (the bench build sheet): `width` pt across and as
+ * tall as the drawing needs, up to `maxHeight`, with no footnote (the balloons it speaks of are
+ * the drawing sheet's). `undefined` when the drawing has no cable to draw.
+ */
+export function assemblyFigure(drawing: Drawing, design: CableDesign, db: Db, size: { width: number; maxHeight: number }): { markup: string; scale: number; height: number } | undefined {
+  const out = layoutAssembly(drawing, design, db, { width: size.width, height: size.maxHeight, figure: true });
+  return out !== undefined && typeof out !== 'string' && out.height !== undefined ? { markup: out.markup, scale: out.scale, height: out.height } : undefined;
+}
+
+/** Air over and under a figure (`assemblyFigure`), pt. */
+const FIGURE_PAD = 6;
+
+function layoutAssembly(drawing: Drawing, design: CableDesign, db: Db, size: { width: number; height: number; figure?: boolean }, band?: AssemblyBand): string | { markup: string; scale: number; height?: number } | undefined {
   // bands 8: a turned part's lettering (`ProfileView.marks`) turned back so it reads
   const upright = (drawing.bands ?? 0) >= 8;
   if (drawing.connections !== undefined || drawing.trunkWire === undefined) return undefined;
@@ -626,6 +639,15 @@ function layoutAssembly(drawing: Drawing, design: CableDesign, db: Db, size: { w
     }
   }
   let sheet = compose(k);
+  if (size.figure === true) {
+    // a figure on another sheet: only as tall as what is drawn, nothing under it
+    for (let i = 0; i < 12 && (sheet.maxY - sheet.minY > size.height - 2 * FIGURE_PAD || sheet.overflow); i += 1) sheet = compose((k *= 0.9));
+    return {
+      markup: `<g class="ra-assembly" data-scale="${R(k / PT_PER_MM)}"><g transform="translate(0 ${R(FIGURE_PAD - sheet.minY)})">${sheet.art.join('')}${sheet.labels.join('')}</g></g>`,
+      scale: k / PT_PER_MM,
+      height: Math.round((sheet.maxY - sheet.minY + 2 * FIGURE_PAD) * 100) / 100,
+    };
+  }
   for (let i = 0; i < 12 && (sheet.maxY - sheet.minY > size.height - 34 || sheet.overflow); i += 1) sheet = compose((k *= 0.9));
   // centred in the room over the footnote
   const dy = Math.round(((size.height - 20) / 2 - (sheet.minY + sheet.maxY) / 2) * 100) / 100;

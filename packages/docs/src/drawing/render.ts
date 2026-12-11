@@ -494,6 +494,15 @@ export function faceArtMarkup(art: FaceArt, pins: Readonly<Record<string, PinSta
   return out.join('');
 }
 
+/**
+ * A face's labels once more, each on a white ground: set over lines drawn across the face after
+ * `faceArtMarkup` (the bench sheet's leaders), so a number a line passes behind still reads.
+ */
+export function faceLabelsMarkup(art: FaceArt, traced: boolean): string {
+  const ground = '<text stroke="#ffffff" stroke-width="2.2" stroke-linejoin="round" paint-order="stroke" ';
+  return art.labels.map((label) => text(label.x, label.y, label.text, traced ? 10 : 6.5, { anchor: 'middle' }).replace('<text ', ground)).join('');
+}
+
 /* ------------------------------------------------------------------ *
  * Secondary plugs, in side view
  *

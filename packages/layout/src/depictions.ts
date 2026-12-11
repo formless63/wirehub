@@ -22,6 +22,7 @@ import {
   anchorPads,
   anchorsFor,
   componentsFor,
+  isRenderView,
   loadDepictions,
   readDepictionAsset,
   readDepictionAssetDataUri,
@@ -234,8 +235,14 @@ export function resolveDepiction(
   // is built on (a connector's body, or the body its `drawing` names): one
   // face serves every pinout on a body, and its anchors are the body's
   // position ids, which a connector's pins carry
-  const defId = [definitionId, ...alsoTry].find((id) => source.meta(id) !== undefined) ?? definitionId;
-  const meta = source.meta(defId);
+  // (a depiction that holds only renders, supplied pictures of the part, has nothing to draw a
+  // block with: it is passed over, and a part with nothing else is a part with no depiction)
+  const rendersOnly = (id: string): boolean => {
+    const views = Object.keys(source.meta(id)?.views ?? {});
+    return views.length > 0 && views.every(isRenderView);
+  };
+  const defId = [definitionId, ...alsoTry].find((id) => source.meta(id) !== undefined && !rendersOnly(id)) ?? definitionId;
+  const meta = rendersOnly(defId) ? undefined : source.meta(defId);
   if (meta === undefined) return { status: 'no-depiction' };
 
   const view = pickDepictionView(kind, meta);

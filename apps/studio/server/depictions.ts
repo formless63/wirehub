@@ -36,6 +36,8 @@ import { installedPackSources, livePacksDir, loadDb, loadDesigns } from '@wirehu
 import {
   ANCHOR_SIDES,
   DEPICTION_VIEWS,
+  MAX_RENDER_BYTES,
+  RENDER_VIEWS,
   SOURCE_KINDS,
   anchorsFor,
   definitionTerminalIds,
@@ -43,6 +45,7 @@ import {
   expectedTerminals,
   depictionsRoot,
   isDepictionView,
+  isRenderView,
   parseDepictionMeta,
   parseEntryGuides,
   prepareDepictionImport,
@@ -627,6 +630,15 @@ export const UPLOADABLE_VIEWS: readonly DepictionView[] = [
   'illustration',
 ];
 
+/**
+ * The views the GUI offers an upload box for on this definition: a connector or a connector body
+ * may also be given renders (supplied pictures of the real part, `RENDER_VIEWS`).
+ */
+export function uploadableViewsFor(db: Db, defId: string): readonly DepictionView[] {
+  const pictured = findConnector(db, defId) !== undefined || (db.bodies ?? []).some((body) => body.id === defId);
+  return pictured ? [...UPLOADABLE_VIEWS, ...RENDER_VIEWS] : UPLOADABLE_VIEWS;
+}
+
 /** File extension → media type, for serving an asset back. */
 const MEDIA_TYPES: Readonly<Record<string, string>> = {
   '.svg': 'image/svg+xml; charset=utf-8',
@@ -675,7 +687,7 @@ async function readDepictionDetail(deps: DepictionDeps, defId: string): Promise<
         views: [],
         pinAnchors: {},
         issues: [],
-        uploadableViews: UPLOADABLE_VIEWS,
+        uploadableViews: uploadableViewsFor(db, defId),
         ...(definition === undefined ? {} : { definition }),
       },
     };
@@ -691,7 +703,7 @@ async function readDepictionDetail(deps: DepictionDeps, defId: string): Promise<
         views: [],
         pinAnchors: {},
         issues: parsed.issues,
-        uploadableViews: UPLOADABLE_VIEWS,
+        uploadableViews: uploadableViewsFor(db, defId),
         ...(definition === undefined ? {} : { definition }),
       },
     };
@@ -720,8 +732,9 @@ async function readDepictionDetail(deps: DepictionDeps, defId: string): Promise<
     .filter((entry): entry is NonNullable<typeof entry> => entry !== undefined);
 
   const anchored = new Set(Object.keys(meta.pinAnchors));
+  // a depiction with only renders has no drawn view to anchor yet: nothing is owed
   const todo =
-    definition === undefined
+    definition === undefined || isRenderView(meta.anchorFrame)
       ? []
       : definition.terminals
           .filter(
@@ -744,7 +757,7 @@ async function readDepictionDetail(deps: DepictionDeps, defId: string): Promise<
       unanchored: todo,
       ...(usedBy === undefined ? {} : { usedBy }),
       issues,
-      uploadableViews: UPLOADABLE_VIEWS,
+      uploadableViews: uploadableViewsFor(db, defId),
       ...(definition === undefined ? {} : { definition }),
     },
   };
@@ -808,6 +821,14 @@ async function uploadDepiction(
   const read = readUploadBody(request.contentType, request.raw);
   if (!read.ok) return read.response;
   const { fileName, fields } = read.input;
+  // a render is embedded whole in every sheet that shows it: weighed before anything reads it
+  if (isRenderView(view) && read.input.bytes.length > MAX_RENDER_BYTES) {
+    return fail(
+      413,
+      `That file is larger than a render may be (${MAX_RENDER_BYTES / (1024 * 1024)} MB).`,
+      'Nothing was written. Export the picture smaller and upload it again.',
+    );
+  }
   // a photo tier is stored without its metadata (EXIF/GPS, XMP, comments …), losslessly; fails closed
   let bytes = read.input.bytes;
   const photoMime = bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e && bytes[3] === 0x47 ? 'image/png' : bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff ? 'image/jpeg' : undefined;
@@ -853,7 +874,16 @@ async function uploadDepiction(
   }
 
   const db = await deps.loadDb();
+  // a render is a picture of a connector: a board, a component or a wire stock has other views for its art
+  if (isRenderView(view) && !uploadableViewsFor(db, defId).includes(view)) {
+    return fail(
+      422,
+      `'${defId}' is not a connector or a connector body, so it takes no render.`,
+      'Nothing was written. Upload the picture to the connector it shows, or to that connector\'s body.',
+    );
+  }
   const expected = expectedTerminals(db, defId);
+  const existingMeta = await deps.store.readMeta(defId);
 
   const plan = prepareDepictionImport({
     fileName,
@@ -875,24 +905,27 @@ async function uploadDepiction(
       : { mirrorAxis: mirrorAxis as MirrorAxis }),
     ...(fields['keepStrokes'] === 'true' ? { keepStrokeWidths: true } : {}),
     ...(expected === undefined ? {} : expected),
-    ...(await deps.store.readMeta(defId) === undefined
-      ? {}
-      : { existingMeta: await deps.store.readMeta(defId) as Record<string, unknown> }),
+    ...(existingMeta === undefined ? {} : { existingMeta }),
   });
 
   if (!plan.ok) {
     // the ladder's guidance is the product of a refusal, not a detail of it:
     // 415 with the words the CLI would have printed, unedited
     return fail(
-      plan.reason === 'unsupported-format' ? 415 : 422,
+      plan.reason === 'unsupported-format' ? 415 : plan.reason === 'too-large' ? 413 : 422,
       plan.message,
       'Nothing was written. This is deliberate — a half-working import that quietly drops geometry is worse than none.',
       { guidance: plan.guidance },
     );
   }
 
+  // a render that changes kind (a PNG replaced by an SVG) changes its file name: the old file goes with it
+  const replaced = isRenderView(view) ? ((existingMeta?.['views'] as Record<string, { file?: unknown }> | undefined)?.[view]?.file) : undefined;
   await deps.store.writeAsset(defId, plan.fileName, plan.content);
   await deps.store.writeMeta(defId, plan.meta);
+  if (typeof replaced === 'string' && replaced !== plan.fileName && !replaced.includes('/') && !replaced.includes('\\') && !replaced.includes('..')) {
+    await deps.store.removeAsset?.(defId, replaced);
+  }
   await rekeyModelLink(deps, defId);
 
   const parsed = parseDepictionMeta(plan.meta, `depictions/${defId}`);
@@ -1136,6 +1169,31 @@ async function saveAnchors(
     }
   }
 
+  // a render carries its own anchors: they go on its view, and the depiction's one set stays as it is
+  if (isRenderView(anchorFrame)) {
+    const points = Object.fromEntries(Object.keys(pinAnchors).sort().map((id) => [id, { x: (pinAnchors[id] as AnchorBodyIn).x, y: (pinAnchors[id] as AnchorBodyIn).y }]));
+    const stored = existing['views'] as Record<string, Record<string, unknown>>;
+    const { anchors: _before, ...view } = stored[anchorFrame] as Record<string, unknown>;
+    const candidate: Record<string, unknown> = {
+      ...existing,
+      views: { ...stored, [anchorFrame]: { ...view, ...(Object.keys(points).length === 0 ? {} : { anchors: points }) } },
+    };
+    const parsed = parseDepictionMeta(candidate, `depictions/${defId}`);
+    const dir = deps.store.dirFor(defId);
+    const issues = [...parsed.issues, ...(parsed.meta === undefined ? [] : validateDepiction(parsed.meta, { ...(dir === undefined ? {} : { dir }), db }))];
+    const blocking = errors(issues);
+    if (blocking.length > 0) {
+      return fail(
+        422,
+        blocking.length === 1 ? 'One anchor cannot be saved as it stands.' : `${blocking.length} anchors cannot be saved as they stand.`,
+        'Nothing was written: the stored anchors are untouched. Fix the problems listed below and save again.',
+        { issues },
+      );
+    }
+    await deps.store.writeMeta(defId, candidate);
+    return await readDepictionDetail(deps, defId);
+  }
+
   // one to-do per solder point: a pin anchored under any of its names is done
   const todo = (definitionTerminals(db, defId) ?? [])
     .filter((t) => [t.id, ...t.aliases].every((name) => pinAnchors[name] === undefined))
@@ -1278,8 +1336,8 @@ export const DEPICTION_ROUTES = [
   'GET    /api/depictions',
   'GET    /api/depictions/:defId',
   'GET    /api/depictions/:defId/:view      (the artwork bytes)',
-  'POST   /api/depictions/:defId/:view      (upload artwork for that view)',
-  'PUT    /api/depictions/:defId/anchors',
+  'POST   /api/depictions/:defId/:view      (upload artwork for that view; a render-* view takes a picture of the real part)',
+  'PUT    /api/depictions/:defId/anchors    (a render-* view as the frame: that picture\'s own anchors)',
   'PUT    /api/depictions/:defId/entry-guides',
 ] as const;
 

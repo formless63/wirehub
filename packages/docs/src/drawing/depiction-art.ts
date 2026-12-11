@@ -131,6 +131,41 @@ export function depictedFace(source: DepictionSource | undefined, def: Connector
   return undefined;
 }
 
+/**
+ * A supplied picture of a connector (a depiction's render view, `specs/depictions.md` section 10)
+ * ready to place: the picture as a data URI, its frame in its own units, and where each pin shows
+ * in it.
+ */
+export interface RenderArt {
+  href: string;
+  width: number;
+  height: number;
+  anchors: Readonly<Record<string, { x: number; y: number }>>;
+  src: string;
+}
+
+/**
+ * The connector's render in `view`, when the source has one that is anchored: its own art first,
+ * then its body's. An SVG render is carried as an image too (a data URI), never inlined, so
+ * nothing in it can act on the sheet it is shown in. `undefined` with no render, no frame, no
+ * anchors or an unreadable file: the caller draws what it drew before.
+ */
+export function depictedRender(source: DepictionSource | undefined, def: ConnectorDefinition, view: 'render-wire-side' | 'render-mating' | 'render-iso' = 'render-wire-side'): RenderArt | undefined {
+  if (source === undefined) return undefined;
+  for (const key of artKeys(def)) {
+    const meta = source.meta(key);
+    const asset = meta?.views[view];
+    if (meta === undefined || asset === undefined || asset.widthUnits === undefined || asset.heightUnits === undefined) continue;
+    const anchors = asset.anchors ?? {};
+    if (Object.keys(anchors).length === 0) continue;
+    const art = source.artwork(key, view);
+    const href = art === undefined ? undefined : art.kind === 'raster' ? art.dataUri : art.source === undefined ? undefined : `data:image/svg+xml;charset=utf-8,${encodeURIComponent(art.source)}`;
+    if (href === undefined) continue;
+    return { href, width: asset.widthUnits, height: asset.heightUnits, anchors, src: asset.src };
+  }
+  return undefined;
+}
+
 /** The depicted cutaway (an `illustration` view) for a wire stock. */
 export function depictedCutaway(source: DepictionSource | undefined, wire: WireDefinition): CutawayArt | undefined {
   const meta = source?.meta(wire.id);

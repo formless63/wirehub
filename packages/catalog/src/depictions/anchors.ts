@@ -14,6 +14,7 @@
 
 import {
   DEPICTION_VIEWS,
+  isRenderView,
   round,
   type AnchorSide,
   type DepictionAsset,
@@ -134,6 +135,9 @@ export function anchorsFor(
 ): Record<string, PinAnchor> | undefined {
   const asset: DepictionAsset | undefined = meta.views[view];
   if (asset === undefined) return undefined;
+
+  // a render carries its own anchors, in its own picture
+  if (isRenderView(view)) return { ...(asset.anchors ?? {}) };
 
   if (asset.mirrorOf === undefined) {
     // Only the anchor frame — and views that share its geometry — can use the

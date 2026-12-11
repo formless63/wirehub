@@ -21,10 +21,14 @@ export {
   BOARD_PART_STATES,
   DEPICTION_VIEWS,
   HOUSE_STYLE,
+  MAX_RENDER_BYTES,
+  MAX_RENDER_SIDE,
   MIRROR_AXES,
   PART_PACKAGE_FAMILIES,
+  RENDER_VIEWS,
   SOURCE_KINDS,
   isDepictionView,
+  isRenderView,
   round,
 } from './model.ts';
 export type {
@@ -47,6 +51,8 @@ export type {
   PartPad,
   PartPackageFamily,
   PinAnchor,
+  RenderAnchor,
+  RenderView,
   SourceKind,
 } from './model.ts';
 
@@ -115,6 +121,7 @@ export {
   parseLength,
   pngSize,
   prepareDepictionImport,
+  sniffPicture,
   sanitizeSvgBody,
   stripUnsafeSvg,
 } from './import.ts';

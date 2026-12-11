@@ -18,7 +18,7 @@
  */
 
 import { spell } from '@wirehub/model';
-import { endName } from '@wirehub/model';
+import { endName, type CableDesign, type Db } from '@wirehub/model';
 import {
   boardFaces,
   resolveDepiction,
@@ -30,8 +30,12 @@ import {
 import { DEPICTION_STYLESHEET, conductorPaint, inlineVectorAsset, renderBoardParts } from '@wirehub/render-svg';
 import type { BoardPart } from '@wirehub/catalog';
 
-import { faceArtMarkup } from '../drawing/render.ts';
-import type { FaceArt, FaceBridge, PinState } from '../drawing/index.ts';
+import { assemblyFigure } from '../drawing/assembly.ts';
+import { brandStack } from '../drawing/brand-font.ts';
+import { faceArtMarkup, faceLabelsMarkup } from '../drawing/render.ts';
+import type { RenderArt } from '../drawing/depiction-art.ts';
+import type { Drawing, FaceArt, FaceBridge, FacePin, PinState } from '../drawing/index.ts';
+import { PLEX_SANS_STACK } from '../frame/measure.ts';
 import { compareStrings, escapeHtml } from '../text.ts';
 import type { BoardFace, Landing, SegmentEnd, StripRow, Termination } from './model.ts';
 
@@ -375,8 +379,64 @@ export interface FaceSource {
   pins: Readonly<Record<string, PinState>>;
   traced: boolean;
   bridges?: readonly FaceBridge[];
-  /** printed under the face: `Solder side` */
+  /** printed under the face: `Solder side`, `Wire side` */
   caption: string;
+  /**
+   * A crimp housing: each row's leaders leave the face on that row's own side (the upper row over
+   * it, the lower row under it), so no leader runs across another cavity. A face with more than
+   * two rows of contacts keeps the direct leaders.
+   */
+  rows?: boolean;
+  /**
+   * A supplied picture of the part (a render) the face is drawn over, in the art's own units. The
+   * art then has no lines of its own: its contacts are dots at the picture's pin anchors.
+   */
+  picture?: { href: string; width: number; height: number };
+}
+
+/** A face's picture, when it has one, under its contacts. */
+function pictureMarkup(face: FaceSource): string {
+  const picture = face.picture;
+  if (picture === undefined) return '';
+  return `<image class="bf-picture" href="${escapeHtml(picture.href)}" x="0" y="0" width="${r2(picture.width)}" height="${r2(picture.height)}" preserveAspectRatio="none"/>`;
+}
+
+/** The most a contact's dot measures over a picture, in the face's units: wide enough to ring the landing marker in the wire's colour. */
+const PICTURE_DOT = 10.5;
+
+/**
+ * A face made of a supplied picture (`depictedRender`): the picture fitted to the figure, a dot at
+ * each anchored pin filled by what lands on it (the wire's colour, grey for a screen, white for an
+ * empty cavity) and the pin's number beside the dot, on the side away from the labels, where no
+ * leader runs. `undefined` when a landing of the termination is on a pin the picture has no anchor
+ * for: the caller draws the face it drew before.
+ */
+export function pictureFace(term: Termination, render: RenderArt, caption: string, rows: boolean, cableSide: 'left' | 'right'): FaceSource | undefined {
+  const ids = Object.keys(render.anchors).sort(compareStrings);
+  if (ids.length === 0 || term.landings.some((landing) => render.anchors[landing.target.terminal] === undefined)) return undefined;
+  // sized so the figure's own fit (`faceFigure`) draws it as large as its column allows
+  const s = Math.min((FIG_W - LABEL_W - 24) / render.width, 70 / render.height) / (1.9 * PT);
+  const at = ids.map((id) => ({ id, x: (render.anchors[id] as { x: number }).x * s, y: (render.anchors[id] as { y: number }).y * s }));
+  let nearest = Infinity;
+  at.forEach((p, i) => at.slice(i + 1).forEach((q) => (nearest = Math.min(nearest, Math.hypot(p.x - q.x, p.y - q.y)))));
+  const dot = Math.max(2, Math.min(PICTURE_DOT, Number.isFinite(nearest) ? nearest * 0.9 : PICTURE_DOT));
+  const round = (v: number): number => Math.round(v * 100) / 100;
+  const pins: Record<string, PinState> = {};
+  for (const landing of term.landings) {
+    const el = landing.element;
+    pins[landing.target.terminal] = el.kind === 'core' ? { kind: 'signal', color: conductorPaint(el.colour), row: -1 } : { kind: 'ground' };
+  }
+  const art: FaceArt = {
+    material: term.label,
+    width: round(render.width * s),
+    height: round(render.height * s),
+    art: [],
+    pins: at.map((p) => ({ id: p.id, x: round(p.x), y: round(p.y), w: round(dot), h: round(dot), shape: 'circle' as const })),
+    // the number's centre sits clear of the dot by its own half width (about 0.3 em a character at the face's 6.5 unit type)
+    labels: at.map((p) => ({ text: p.id, x: round(p.x + (cableSide === 'right' ? -1 : 1) * (dot / 2 + 1.5 + 1.95 * p.id.length)), y: round(p.y + 2.3) })),
+    src: render.src,
+  };
+  return { art, pins, traced: false, caption, picture: { href: render.href, width: art.width, height: art.height }, ...(rows ? { rows: true } : {}) };
 }
 
 /**
@@ -384,6 +444,8 @@ export interface FaceSource {
  * each pin a wire reaches and a label column on the cable side.
  */
 export function faceFigure(term: Termination, face: FaceSource, cableSide: 'left' | 'right', maxHeight = 70): BoardFigure {
+  const byRow = face.rows === true ? rowFaceFigure(term, face, cableSide, maxHeight) : undefined;
+  if (byRow !== undefined) return byRow;
   const art = face.art;
   const artW = FIG_W - LABEL_W - 24;
   const k = Math.min(artW / art.width, maxHeight / art.height, 1.9 * PT);
@@ -392,9 +454,11 @@ export function faceFigure(term: Termination, face: FaceSource, cableSide: 'left
   const ox = cableSide === 'right' ? 6 + (artW - w) / 2 : LABEL_W + 18 + (artW - w) / 2;
   const oy = 8;
   const body: string[] = [
-    `<g class="bf-face" transform="translate(${r2(ox)} ${r2(oy)}) scale(${r2(k)})">${faceArtMarkup(art, face.pins, face.traced, face.bridges ?? [])}</g>`,
+    `<g class="bf-face" transform="translate(${r2(ox)} ${r2(oy)}) scale(${r2(k)})">${pictureMarkup(face)}${faceArtMarkup(art, face.pins, face.traced, face.bridges ?? [])}</g>`,
     txt(ox + w / 2, oy + h + 5, face.caption, 2.6, { anchor: 'middle', fill: MUTED, bold: true }),
   ];
+  // over a picture the pin numbers get a white ground, or they are lost in it
+  if (face.picture !== undefined) body.push(`<g class="bf-face-labels" transform="translate(${r2(ox)} ${r2(oy)}) scale(${r2(k)})">${faceLabelsMarkup(art, face.traced)}</g>`);
   const labelX = cableSide === 'right' ? FIG_W - LABEL_W : 0;
   const placed = term.landings
     .map((landing) => ({ landing, pin: art.pins.find((p) => p.id === landing.target.terminal) }))
@@ -413,6 +477,76 @@ export function faceFigure(term: Termination, face: FaceSource, cableSide: 'left
     drawn.add(p.landing.n);
   });
   const height = Math.max(oy + h + 8, (lanes[lanes.length - 1] ?? 0) + 5);
+  return { svg: svgDoc(FIG_W, height, body.join(''), 'cs-bench-fig', `${term.label}: landings`), drawn, jumpers: [], fitted: [] };
+}
+
+/** A face's drawn contacts in rows, top row first: contacts whose centres are level within half a contact's height. */
+export function pinRows(pins: readonly FacePin[]): FacePin[][] {
+  const drawn = pins.filter((pin) => pin.drawn !== false);
+  if (drawn.length === 0) return [];
+  const level = Math.max(0.5, Math.min(...drawn.map((pin) => pin.h)) / 2);
+  const rows: FacePin[][] = [];
+  for (const pin of [...drawn].sort((a, b) => a.y - b.y || a.x - b.x)) {
+    const row = rows[rows.length - 1];
+    if (row !== undefined && Math.abs((row[0] as FacePin).y - pin.y) <= level) row.push(pin);
+    else rows.push([pin]);
+  }
+  return rows;
+}
+
+/**
+ * The face figure with each row's leaders on its own side (`FaceSource.rows`): a contact in the
+ * upper of two rows is led straight up to a lane over the face, one in the lower row (or in a
+ * face's only row, clear of the numbers a plain grid prints over its contacts) straight down to a
+ * lane under it, then across to its label. Within a row the contact farthest from the labels takes
+ * the outermost lane, so no leader meets another or runs over another contact. `undefined` when the
+ * face is not one or two rows, or a landing is on a contact the face does not draw.
+ */
+function rowFaceFigure(term: Termination, face: FaceSource, cableSide: 'left' | 'right', maxHeight: number): BoardFigure | undefined {
+  const art = face.art;
+  const rows = pinRows(art.pins);
+  if (rows.length === 0 || rows.length > 2) return undefined;
+  const placed: { landing: Landing; pin: FacePin; upper: boolean }[] = [];
+  for (const landing of term.landings) {
+    const pin = art.pins.find((p) => p.id === landing.target.terminal);
+    if (pin === undefined) continue;
+    const row = rows.findIndex((r) => r.includes(pin));
+    if (row === -1) return undefined;
+    placed.push({ landing, pin, upper: rows.length === 2 && row === 0 });
+  }
+  const artW = FIG_W - LABEL_W - 24;
+  const k = Math.min(artW / art.width, maxHeight / art.height, 1.9 * PT);
+  const w = art.width * k;
+  const h = art.height * k;
+  const ox = cableSide === 'right' ? 6 + (artW - w) / 2 : LABEL_W + 18 + (artW - w) / 2;
+  const labelX = cableSide === 'right' ? FIG_W - LABEL_W : 0;
+  const end = cableSide === 'right' ? labelX - 3 : labelX + LABEL_W + 3;
+  // how far a contact is from the label column: the farthest of a row is led outermost
+  const far = (p: { pin: FacePin }): number => (cableSide === 'right' ? -p.pin.x : p.pin.x);
+  const over = placed.filter((p) => p.upper).sort((a, b) => far(b) - far(a) || a.landing.n - b.landing.n);
+  const under = placed.filter((p) => !p.upper).sort((a, b) => far(a) - far(b) || a.landing.n - b.landing.n);
+  const top = 3;
+  const oy = over.length === 0 ? 8 : top + over.length * LANE + 1.5;
+  const base = oy + h + 3.5;
+  const captionY = under.length === 0 ? oy + h + 5 : base + under.length * LANE + 1.5;
+  const body: string[] = [
+    `<g class="bf-face" transform="translate(${r2(ox)} ${r2(oy)}) scale(${r2(k)})">${pictureMarkup(face)}${faceArtMarkup(art, face.pins, face.traced, face.bridges ?? [])}</g>`,
+    txt(ox + w / 2, captionY, face.caption, 2.6, { anchor: 'middle', fill: MUTED, bold: true }),
+  ];
+  const drawn = new Set<number>();
+  const lead = (p: { landing: Landing; pin: FacePin }, lane: number): void => {
+    const px = ox + p.pin.x * k;
+    const py = oy + p.pin.y * k;
+    const d = `M${r2(px)} ${r2(py)}L${r2(px)} ${r2(lane)}L${r2(end)} ${r2(lane)}`;
+    body.push(`<g class="bf-landing" data-n="${p.landing.n}" data-route="row">${wirePath(d, p.landing)}${marker(px, py, p.landing.n, false, 1.5)}</g>`);
+    body.push(labelAt(p.landing, labelX, lane, cableSide));
+    drawn.add(p.landing.n);
+  };
+  over.forEach((p, i) => lead(p, top + i * LANE));
+  under.forEach((p, i) => lead(p, base + i * LANE));
+  // a plain grid prints each number over its contact, where the upper row's leaders run
+  if (over.length > 0 || face.picture !== undefined) body.push(`<g class="bf-face-labels" transform="translate(${r2(ox)} ${r2(oy)}) scale(${r2(k)})">${faceLabelsMarkup(art, face.traced)}</g>`);
+  const height = captionY + 3;
   return { svg: svgDoc(FIG_W, height, body.join(''), 'cs-bench-fig', `${term.label}: landings`), drawn, jumpers: [], fitted: [] };
 }
 
@@ -574,4 +708,31 @@ export function breakoutFigure(plugs: readonly BreakoutPlug[], jack: BreakoutPlu
   }
   const height = top + moldH + (jack === undefined ? 4 : 10);
   return svgDoc(FIG_W, height, body.join(''), 'cs-bench-fig', 'breakout');
+}
+
+/* ------------------------------------------------------------------ *
+ * Layout figure: the whole assembly, before any of it is built
+ * ------------------------------------------------------------------ */
+
+export interface LayoutFigure {
+  svg: string;
+  /** the illustration's designators and the instances they stand for: `P1` is `j1` */
+  ports: { designator: string; instance: string }[];
+}
+
+/**
+ * The drawing sheet's assembly illustration (`drawing/assembly.ts`, `specs/assembly-art.md`) as a
+ * figure for the top of the build sheet: every part at its place on the cable, the lengths, the
+ * leads. The balloons are left out, since they number the drawing sheet's BOM and this sheet's
+ * parts list has no such numbers. `undefined` when the design has no cable to draw.
+ */
+export function layoutFigure(drawing: Drawing, design: CableDesign, db: Db): LayoutFigure | undefined {
+  const width = Math.round(FIG_W / PT);
+  const figure = assemblyFigure({ ...drawing, bom: [], leadBom: {} }, design, db, { width, maxHeight: 300 });
+  if (figure === undefined) return undefined;
+  const svg =
+    `<svg xmlns="http://www.w3.org/2000/svg" class="cs-svg cs-bench-fig cs-bench-layout" viewBox="0 0 ${width} ${r2(figure.height)}" width="${FIG_W}mm" height="${r2(figure.height * PT)}mm" role="img" aria-label="${escapeHtml(design.label)}: layout">` +
+    `<g font-family="${escapeHtml(brandStack(PLEX_SANS_STACK))}">${figure.markup}</g></svg>`;
+  const ports = drawing.ports.map((port) => ({ designator: port.designator, instance: port.prefix === undefined ? port.instance : `${port.instance} ${port.prefix}` }));
+  return { svg, ports };
 }

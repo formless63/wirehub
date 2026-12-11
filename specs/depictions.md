@@ -35,6 +35,7 @@ its `drawing` name selects.
 | `board-top`, `board-bottom` | a board seen from either side; bottom mirrors top |
 | `schematic-symbol` | a symbol for a block |
 | `illustration` | a wire stock's picture, used as its cutaway on the drawing sheet |
+| `render-wire-side`, `render-mating`, `render-iso` | supplied pictures of the real connector, made outside the hub (section 10) |
 
 ### The manifest
 
@@ -59,6 +60,7 @@ its `drawing` name selects.
 - `widthUnits`, `heightUnits` are the frame, needed for any view that is mirrored.
 - `sourceKind` is the rung of the input ladder: `kicad`, `gerber`, `dxf`, `step`, `svg`,
   `pdf`, `photo` or `hand`. `src` states where the numbers came from.
+- `anchors`, on a render view only: that picture's own pin positions (section 10).
 - Optional: `sources` (the exact input files with their sha256, so a rerun can tell when the
   inputs moved), `components` (parts mounted for a build, board art), `color` (the board's
   mask and silk colour, baked into the SVG), `entryGuides` (section 5), `license`,
@@ -105,7 +107,10 @@ every problem is a typed issue and the renderer degrades to the abstract block.
 - a pin or position with no anchor is a *warning*: an instance that uses it falls back to the
   abstract block;
 - `src` is present; `license` and `provenance`, when given, are well-formed
-  (`recordMetaIssues`).
+  (`recordMetaIssues`);
+- a render view is never mirrored and never mirrored from, carries its own `anchors` inside its
+  own frame, each naming a real pin, and is the `anchorFrame` only of a depiction that has no
+  drawn view (section 10).
 
 ## 4. Resolution: drawn or abstract
 
@@ -186,7 +191,8 @@ GET    /api/depictions                    every definition with art, and what ea
 GET    /api/depictions/:defId             one manifest
 GET    /api/depictions/:defId/:view       the artwork bytes
 POST   /api/depictions/:defId/:view       upload (multipart), normalised by the importer
-PUT    /api/depictions/:defId/anchors     { view, anchors }
+PUT    /api/depictions/:defId/anchors     { anchorFrame, pinAnchors }; a render view as the frame
+                                          writes that picture's own anchors
 PUT    /api/depictions/:defId/entry-guides
 ```
 
@@ -270,3 +276,80 @@ A capture's lineage is its record, view and (for 3D) camera. When its source or 
 it is **stale**: the choice is kept, lists show the automatic fallback with the reason, and the
 3D view offers **Refresh cover** (same camera, same lineage) while the design editor recaptures.
 Galleries and lists only show these static images; no list mounts a WebGL view.
+
+## 10. Renders: supplied pictures of the real part
+
+A connector or a connector body can carry up to three pictures of the real part, each a view
+of its depiction: `render-wire-side` (seen from where the wires enter), `render-mating` and
+`render-iso`. They are made outside the hub, by a CAD tool from the part's own model; the hub
+stores and places them and never renders a model itself. A render is a PNG or an SVG, kept as
+it was drawn: it is not repainted into the house line style.
+
+```json
+"render-wire-side": {
+  "file": "render-wire-side.png", "kind": "raster", "mmPerUnit": 1, "sourceKind": "step",
+  "widthUnits": 800, "heightUnits": 600,
+  "anchors": { "1": { "x": 212, "y": 304 }, "2": { "x": 398, "y": 304 } },
+  "src": "..."
+}
+```
+
+**Anchors.** A render carries its own `anchors`: `{ x, y }` per pin id (a body's position ids,
+as for any body art) in the picture's own units, origin top-left, +y down. The units are pixels
+for a raster and viewBox units for an SVG, the convention every other anchor in this document
+follows; `widthUnits` and `heightUnits` are the picture's size in them. The depiction's one
+`pinAnchors` set stays the drawn face's, so a render and a traced face each keep their own
+positions. A depiction that holds nothing but renders names one of them as `anchorFrame` with
+an empty `pinAnchors`; the first drawn view uploaded takes the frame over. A render is never
+mirrored: the picture of the other side is another picture.
+
+**Where a render is used.** The bench build sheet draws a connector's landing figure over its
+`render-wire-side` picture (`specs/drawing-language.md`, the build sheet's figures) when every
+pin the connector lands a wire on has an anchor in it. The other two views are kept with the
+part and shown in the Library. A render never draws a schematic block and never stands in for
+a face: `resolveDepiction` passes over a depiction that holds only renders, so the block is
+the one the part had before the picture arrived. Art is looked up under the connector's own id
+first, then its body and the body its `drawing` names.
+
+**Upload.** `POST /api/depictions/:defId/render-wire-side` (or `render-mating`, `render-iso`),
+the same route, sign-in, token scope (`catalog:write`), edit lock and dry run as any artwork
+upload, as multipart form data or `{ fileName, data (base64), src? }`. It is offered for a
+connector and a connector body, and refused (422) for anything else.
+
+- The file is taken for what its bytes are, not for its name: a PNG signature, or text that
+  opens an `<svg>` element. Anything else is refused (415), a JPEG with a line saying to export
+  it as PNG.
+- At most 4 MB (`MAX_RENDER_BYTES`) and 4096 pixels a side (`MAX_RENDER_SIDE`); larger is
+  refused (413), since the picture is embedded whole in every sheet that shows it.
+- A PNG is stored without its metadata (text chunks, EXIF, anything after the image),
+  losslessly.
+- An SVG goes through `stripUnsafeSvg`, the sanitiser every uploaded SVG goes through: only
+  drawing elements are kept, and scripts, styles, foreign content, embedded images, animation,
+  event handlers and outside references are removed. One that declares entities, or has neither
+  a `viewBox` nor a size, is refused.
+- The stored file is named after its view (`render-wire-side.png`); replacing a PNG with an SVG
+  removes the PNG. A replacement of the same proportions keeps the anchors, scaled to the new
+  size; one of another shape clears them and says so.
+- `GET /api/depictions/:defId/render-wire-side` answers the stored bytes with a fixed content
+  type for the stored kind, `X-Content-Type-Options: nosniff` and, for an SVG, a policy that
+  loads nothing.
+
+`PUT /api/depictions/:defId/anchors` with `{ "anchorFrame": "render-wire-side", "pinAnchors":
+{ "1": { "x": 212, "y": 304 } } }` replaces that render's anchors and nothing else. An id that
+is not a pin of the definition, or a position outside the picture, refuses the whole write.
+
+**On the sheet.** The renderers stay pure: the picture reaches them through the depiction
+source as a data URI and is drawn as an `<image>`; an SVG render is carried the same way and
+is never inlined into the sheet's own markup. The HTML sheet and the browser-printed PDF show
+it; the headless text PDF has no figures at all.
+
+**In versions and packs.** A render is one more file of the depiction, so a saved revision
+copies it with the rest of the artwork of each definition the revision fixes (connectors,
+boards, wire stock, components, mechanical parts) and prints it for good. Art filed under a
+body id is not copied, a render no more than a face: a revision draws a body's art as it is
+today. A pack ships `depictions/<id>/render-*.png|svg` like any other depiction file.
+
+**In the Library.** The **Artwork** tab of a connector or a body has an upload box per render
+view beside the drawn views. With a render uploaded, the pin checklist offers a choice of the
+picture to place pins on; pins are clicked onto a render exactly as onto a face, and saved to
+that render.

@@ -35,6 +35,9 @@ export const DEPICTION_VIEWS = [
   'board-top',
   'board-bottom',
   'illustration',
+  'render-wire-side',
+  'render-mating',
+  'render-iso',
 ] as const;
 
 export type DepictionView = (typeof DEPICTION_VIEWS)[number];
@@ -42,6 +45,27 @@ export type DepictionView = (typeof DEPICTION_VIEWS)[number];
 export function isDepictionView(value: string): value is DepictionView {
   return (DEPICTION_VIEWS as readonly string[]).includes(value);
 }
+
+/**
+ * The render views: a supplied picture of the real part (a CAD render, a photograph), by
+ * viewpoint: the side the wires enter, the mating face, and a three-quarter view. A render is a
+ * picture in its own right, made outside the tool and only stored and placed here: it is never
+ * mirrored and never picked to draw a block. It carries its own anchors
+ * (`DepictionAsset.anchors`); `pinAnchors` are never in a render's frame (a depiction that so far
+ * has only renders names one as its `anchorFrame`, with no `pinAnchors`). It is fitted to the
+ * figure that shows it, not drawn to scale, so its `mmPerUnit` is 1 unless a scale was given.
+ */
+export const RENDER_VIEWS = ['render-wire-side', 'render-mating', 'render-iso'] as const;
+
+export type RenderView = (typeof RENDER_VIEWS)[number];
+
+export function isRenderView(value: string): value is RenderView {
+  return (RENDER_VIEWS as readonly string[]).includes(value);
+}
+
+/** The most a render may weigh and measure: it is embedded whole in every sheet that shows it. */
+export const MAX_RENDER_BYTES = 4 * 1024 * 1024;
+export const MAX_RENDER_SIDE = 4096;
 
 /** Vector art is inlined by the renderer; raster art is embedded as a data URI. */
 export const ASSET_KINDS = ['vector', 'raster'] as const;
@@ -102,7 +126,20 @@ export interface DepictionAsset {
   mirrorOf?: DepictionView;
   /** Reflection axis for `mirrorOf`. Defaults to `x`. */
   mirrorAxis?: MirrorAxis;
+  /**
+   * A render view's own anchors (`RENDER_VIEWS`): where each pin, cavity or position shows in
+   * this picture, in this view's units (pixels for a raster, the viewBox's units for an SVG),
+   * origin top-left, +y down. Only a render view carries them; every other view takes the
+   * depiction's one set (`pinAnchors`, in `anchorFrame`).
+   */
+  anchors?: Record<string, RenderAnchor>;
   src: string;
+}
+
+/** Where one pin shows in a render. */
+export interface RenderAnchor {
+  x: number;
+  y: number;
 }
 
 /**

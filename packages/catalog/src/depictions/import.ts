@@ -26,8 +26,12 @@
 
 import {
   HOUSE_STYLE,
+  MAX_RENDER_BYTES,
+  MAX_RENDER_SIDE,
+  isRenderView,
   round,
   type DepictionAsset,
+  type RenderAnchor,
   type SourceKind,
 } from './model.ts';
 import { escapeXml } from './svg.ts';
@@ -627,16 +631,26 @@ export function mergeDepictionMeta(
   const sortedAnchors: Record<string, unknown> = {};
   for (const id of Object.keys(anchors).sort()) sortedAnchors[id] = anchors[id];
 
-  const anchorFrame =
+  const kept =
     typeof base['anchorFrame'] === 'string' && sortedViews[base['anchorFrame']] !== undefined
       ? base['anchorFrame']
+      : undefined;
+  // a render only holds the place of the anchor frame until a drawn view arrives to take it
+  const takesOver = kept !== undefined && isRenderView(kept) && !isRenderView(input.view) && input.asset.mirrorOf === undefined;
+  const anchorFrame =
+    kept !== undefined && !takesOver
+      ? kept
       : input.asset.mirrorOf === undefined
         ? input.view
         : ((base['anchorFrame'] as string | undefined) ?? input.view);
 
-  const todo = (input.expectedIds ?? [])
-    .filter((id) => [id, ...(input.expectedAliases?.[id] ?? [])].every((name) => sortedAnchors[name] === undefined))
-    .sort();
+  // with nothing but renders there is no drawn view to anchor yet, so nothing is owed
+  const rendersOnly = Object.keys(sortedViews).every((name) => isRenderView(name));
+  const todo = rendersOnly
+    ? []
+    : (input.expectedIds ?? [])
+        .filter((id) => [id, ...(input.expectedAliases?.[id] ?? [])].every((name) => sortedAnchors[name] === undefined))
+        .sort();
 
   return {
     defId: input.defId,
@@ -715,7 +729,7 @@ export interface DepictionImportRequest {
 /** Why an import cannot happen, in words the refusal shows verbatim. */
 export interface DepictionImportRefusal {
   ok: false;
-  reason: 'unsupported-format' | 'unreadable-header' | 'no-scale' | 'cannot-normalise';
+  reason: 'unsupported-format' | 'unreadable-header' | 'no-scale' | 'cannot-normalise' | 'too-large';
   format: ImportFormat;
   /** one sentence, for a heading or an API's `error` field */
   message: string;
@@ -770,6 +784,7 @@ export function prepareDepictionImport(
 ): DepictionImportResult {
   const voice = request.voice ?? CLI_VOICE;
   const name = baseName(request.fileName);
+  if (isRenderView(request.view)) return prepareRenderImport(request, voice, name);
   const verdict = classifyImport(name);
 
   if (verdict.format === 'unsupported') {
@@ -901,6 +916,175 @@ export function prepareDepictionImport(
   return {
     ok: true,
     format: verdict.format,
+    fileName,
+    content,
+    asset,
+    meta,
+    warnings,
+    ...(pixelSize === undefined ? {} : { pixelSize }),
+  };
+}
+
+/* ------------------------------------------------------------------ *
+ * Renders
+ * ------------------------------------------------------------------ */
+
+/**
+ * What a picture is by its first bytes, never by its name: a PNG's signature, a JPEG's start
+ * marker, or text that opens an `<svg>` element. `undefined` for anything else.
+ */
+export function sniffPicture(bytes: Uint8Array): 'png' | 'jpeg' | 'svg' | undefined {
+  const png = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
+  if (bytes.length >= png.length && png.every((value, index) => bytes[index] === value)) return 'png';
+  if (bytes.length >= 3 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) return 'jpeg';
+  // an SVG is text: no NUL in its opening, a `<` first (after a byte-order mark and white space) and an <svg> element early on
+  const head = bytes.subarray(0, 4096);
+  if (head.includes(0)) return undefined;
+  const text = new TextDecoder().decode(head).replace(/^\uFEFF/, '').trimStart();
+  return text.startsWith('<') && /<svg[\s>]/i.test(text) ? 'svg' : undefined;
+}
+
+/** A render's anchors carried over a new upload of the same view: kept to scale when the picture kept its proportions. */
+function carriedAnchors(
+  existing: Record<string, unknown> | undefined,
+  view: string,
+  width: number,
+  height: number,
+  warnings: string[],
+): Record<string, RenderAnchor> | undefined {
+  const views = existing?.['views'];
+  const before = typeof views === 'object' && views !== null ? (views as Record<string, unknown>)[view] : undefined;
+  if (typeof before !== 'object' || before === null) return undefined;
+  const { anchors, widthUnits, heightUnits } = before as { anchors?: unknown; widthUnits?: unknown; heightUnits?: unknown };
+  if (typeof anchors !== 'object' || anchors === null || Object.keys(anchors).length === 0) return undefined;
+  if (typeof widthUnits !== 'number' || typeof heightUnits !== 'number' || widthUnits <= 0 || heightUnits <= 0) return undefined;
+  const kx = width / widthUnits;
+  const ky = height / heightUnits;
+  if (Math.abs(kx - ky) > 0.01 * Math.max(kx, ky)) {
+    warnings.push('the new picture has other proportions than the one it replaces, so its pin anchors were cleared: place them again');
+    return undefined;
+  }
+  const out: Record<string, RenderAnchor> = {};
+  for (const id of Object.keys(anchors).sort()) {
+    const at = (anchors as Record<string, unknown>)[id];
+    if (typeof at !== 'object' || at === null) continue;
+    const { x, y } = at as { x?: unknown; y?: unknown };
+    if (typeof x !== 'number' || typeof y !== 'number' || !Number.isFinite(x) || !Number.isFinite(y)) continue;
+    out[id] = { x: round(x * kx), y: round(y * ky) };
+  }
+  if (kx !== 1 || ky !== 1) warnings.push('the new picture is another size than the one it replaces: its pin anchors were kept, scaled to it');
+  return out;
+}
+
+/**
+ * One render view's import (`RENDER_VIEWS`): a picture kept as it was made. The file is what its
+ * bytes say it is, whatever it is called; it is bounded (`MAX_RENDER_BYTES`, `MAX_RENDER_SIDE` a
+ * side for a raster) because it is embedded whole in every sheet that shows it; an SVG is
+ * stripped of everything that could run or reach out (`stripUnsafeSvg`) and otherwise left as
+ * drawn, not repainted to the house style. No scale is asked for: a render is fitted to its
+ * figure. Anchors already placed on the view are kept when the new picture has the same
+ * proportions.
+ */
+function prepareRenderImport(request: DepictionImportRequest, voice: ImportVoice, name: string): DepictionImportResult {
+  const warnings: string[] = [];
+  const refuse = (reason: DepictionImportRefusal['reason'], format: ImportFormat, lines: string[]): DepictionImportRefusal => ({
+    ok: false,
+    reason,
+    format,
+    message: lines[0] ?? `cannot import ${name}`,
+    guidance: lines,
+    warnings,
+  });
+  const megabytes = `${MAX_RENDER_BYTES / (1024 * 1024)} MB`;
+  if (request.bytes.length > MAX_RENDER_BYTES) {
+    return refuse('too-large', 'unsupported', [
+      `${name} is larger than a render may be (${megabytes}).`,
+      'A render is embedded whole in every sheet that shows it. Export it smaller and try again.',
+    ]);
+  }
+  const format = sniffPicture(request.bytes);
+  if (format === undefined) {
+    return refuse('unsupported-format', 'unsupported', [
+      `${name} is not a picture this importer takes for a render.`,
+      'A render is a PNG or an SVG, judged by what the file holds and not by its name.',
+    ]);
+  }
+  if (format === 'jpeg') {
+    return refuse('unsupported-format', 'jpeg', [
+      `${name} is a JPEG, and a render is a PNG or an SVG.`,
+      'Export the picture as PNG and upload that.',
+    ]);
+  }
+
+  let content: string | Uint8Array;
+  let width: number;
+  let height: number;
+  let pixelSize: PixelSize | undefined;
+  if (format === 'svg') {
+    const text = new TextDecoder().decode(request.bytes).replace(/^\uFEFF/, '');
+    const stripped = stripUnsafeSvg(text);
+    if (stripped.svg === undefined) {
+      return refuse('cannot-normalise', 'svg', [`cannot take ${name}: ${stripped.error ?? 'it could not be read as an SVG'}.`]);
+    }
+    const attributes = rootAttributes(stripped.svg);
+    const box = (attributes?.['viewbox'] ?? '').trim().split(/[\s,]+/).map(Number);
+    const boxed = box.length === 4 && box.every((value) => Number.isFinite(value));
+    const wide = boxed ? box[2] : parseLength(attributes?.['width'])?.value;
+    const high = boxed ? box[3] : parseLength(attributes?.['height'])?.value;
+    if (wide === undefined || high === undefined || !(wide > 0) || !(high > 0)) {
+      return refuse('cannot-normalise', 'svg', [`cannot take ${name}: it declares no usable frame (a viewBox, or a width and a height).`]);
+    }
+    if (stripped.removed.length > 0) warnings.push(`removed from the file before it was stored: ${stripped.removed.join(', ')}`);
+    content = stripped.svg;
+    width = wide;
+    height = high;
+  } else {
+    const size = pngSize(request.bytes);
+    if (size === undefined) {
+      return refuse('unreadable-header', format, [
+        `cannot read the pixel size out of ${name}: its header is not a PNG's.`,
+        'Export the picture again and retry.',
+      ]);
+    }
+    if (size.width > MAX_RENDER_SIDE || size.height > MAX_RENDER_SIDE) {
+      return refuse('too-large', format, [
+        `${name} is ${size.width}×${size.height} px; a render is at most ${MAX_RENDER_SIDE} px a side.`,
+        'Export it smaller and try again: it prints a few centimetres wide.',
+      ]);
+    }
+    pixelSize = size;
+    content = request.bytes;
+    width = size.width;
+    height = size.height;
+  }
+
+  const exact = request.mmPerUnit ?? (request.widthMm === undefined ? undefined : request.widthMm / width);
+  const anchors = carriedAnchors(request.existingMeta, request.view, width, height, warnings);
+  const fileName = `${request.view}${format === 'svg' ? '.svg' : '.png'}`;
+  const asset: DepictionAsset = {
+    file: fileName,
+    kind: format === 'svg' ? 'vector' : 'raster',
+    // a render is fitted to its figure; a scale is recorded only when one was given
+    mmPerUnit: exact === undefined ? 1 : Math.round(exact * 1e6) / 1e6,
+    sourceKind: request.sourceKind ?? 'photo',
+    widthUnits: width,
+    heightUnits: height,
+    ...(anchors === undefined ? {} : { anchors }),
+    src:
+      request.src ??
+      `Imported from ${name} by ${voice.importer} as a render and kept as supplied${format === 'svg' ? ' (scripts, styles and outside references removed)' : ''}. Where the picture came from was not stated: say so in ${voice.srcOption} next time.`,
+  };
+  const meta = mergeDepictionMeta(request.existingMeta, {
+    defId: request.defId,
+    view: request.view,
+    asset,
+    ...(request.expectedIds === undefined ? {} : { expectedIds: request.expectedIds }),
+    ...(request.expectedAliases === undefined ? {} : { expectedAliases: request.expectedAliases }),
+    src: request.src ?? `Depiction manifest seeded by ${voice.importer} from ${name}, a render.`,
+  });
+  return {
+    ok: true,
+    format,
     fileName,
     content,
     asset,

@@ -7,7 +7,8 @@
  * - which conductor, braid twist or shield mass lands on which pad, on which
  *   board face, and **in what order** (standard work: "Solder R/G/B + ground,
  *   then RA/LA/S + ground" — the RGB face first, its cores then its twist; the
- *   other face the same; anything straight onto a connector pin last);
+ *   other face the same; anything straight onto a connector pin last; a crimp
+ *   housing's cavities in cavity order);
  * - what happens to every element of the stock at that end — landed, twisted
  *   into a pigtail, or cut back (the strip plan). The foil is never listed:
  *   it is trimmed back and never indicated; a bonded multi-core
@@ -58,6 +59,7 @@ import type {
 
 import { trunkSegment } from '../drawing/model.ts';
 import { compareStrings } from '../text.ts';
+import { isCrimpHousing } from './crimp.ts';
 
 // the bench types live in `@wirehub/model` (`bench-types.ts`) so a module can name them; re-exported here
 export type { Bench, BenchEnd, BoardFace, Bridge, EndSide, Landing, LandingElement, LandingTarget, SegmentEnd, StockElement, StripRow, StripTreatment, Termination };
@@ -237,6 +239,16 @@ function orderLandings(raw: RawLanding[], segmentOrder: readonly string[]): RawL
   );
 }
 
+/**
+ * A crimp housing's landings in cavity order: its contacts are loaded cavity by cavity, so the
+ * callouts read 1, 2, 3 across the housing rather than in a soldering order. Two wires in one
+ * cavity keep the order they had.
+ */
+function cavityOrder(ordered: RawLanding[]): RawLanding[] {
+  const rank = new Map(sortPins([...new Set(ordered.map((l) => l.target.terminal))]).map((id, i) => [id, i]));
+  return [...ordered].sort((x, y) => (rank.get(x.target.terminal) ?? 0) - (rank.get(y.target.terminal) ?? 0));
+}
+
 export function deriveBench(design: CableDesign, db: Db): Bench {
   const sides = trunkSides(design, db);
   const segmentIds = new Set(design.instances.segments.map((s) => s.id));
@@ -328,7 +340,8 @@ export function deriveBench(design: CableDesign, db: Db): Bench {
       if (list === undefined) continue;
       const kind = instanceKind(design, id) as Termination['kind'];
       const def = defOf(design, id);
-      const landings: Landing[] = orderLandings(list, segmentOrder).map((l) => {
+      const soldering = orderLandings(list, segmentOrder);
+      const landings: Landing[] = (kind === 'connector' && isCrimpHousing(db, def) ? cavityOrder(soldering) : soldering).map((l) => {
         n += 1;
         numberOf.set(l, n);
         return { n, ...l };

@@ -42,6 +42,7 @@ import {
   PART_PACKAGE_FAMILIES,
   SOURCE_KINDS,
   isDepictionView,
+  isRenderView,
   type AnchorPad,
   type AnchorSide,
   type AssetKind,
@@ -58,6 +59,7 @@ import {
   type PartPackage,
   type PartPackageFamily,
   type PartPad,
+  type RenderAnchor,
   type PinAnchor,
   type SourceKind,
   type BoardColor,
@@ -177,6 +179,20 @@ function parseAsset(
       `must be one of ${MIRROR_AXES.join(' | ')}`,
     );
   }
+  let anchors: Record<string, RenderAnchor> | undefined;
+  if (value['anchors'] !== undefined) {
+    const raw = value['anchors'];
+    require('anchors', isRecord(raw), 'must be an object of { x, y } by pin id');
+    if (isRecord(raw)) {
+      anchors = {};
+      for (const id of Object.keys(raw).sort()) {
+        const point = raw[id];
+        const sound = isRecord(point) && isFiniteNumber(point['x']) && isFiniteNumber(point['y']);
+        require(`anchors/${id}`, sound, 'must be { x, y } with finite numbers');
+        if (sound) anchors[id] = { x: point['x'] as number, y: point['y'] as number };
+      }
+    }
+  }
   if (!ok) return undefined;
 
   return {
@@ -188,6 +204,7 @@ function parseAsset(
     ...(value['heightUnits'] === undefined ? {} : { heightUnits: value['heightUnits'] as number }),
     ...(value['mirrorOf'] === undefined ? {} : { mirrorOf: value['mirrorOf'] as DepictionView }),
     ...(value['mirrorAxis'] === undefined ? {} : { mirrorAxis: value['mirrorAxis'] as MirrorAxis }),
+    ...(anchors === undefined ? {} : { anchors }),
     src: value['src'] as string,
   };
 }
@@ -676,7 +693,34 @@ export function validateDepiction(
       );
     }
 
+    if (isRenderView(name)) {
+      // a render is a picture of its own: never a reflection, and its anchors sit inside it
+      if (asset.mirrorOf !== undefined) {
+        issues.push(issue('render-mirrored', `view '${name}' is a render and cannot mirror another view`, viewWhere));
+      }
+      const ids = Object.keys(asset.anchors ?? {});
+      if (ids.length > 0 && (asset.widthUnits === undefined || asset.heightUnits === undefined)) {
+        issues.push(issue('render-missing-frame', `view '${name}' has anchors but no widthUnits/heightUnits to place them in`, viewWhere));
+      } else {
+        const outside = ids.filter((id) => {
+          const at = asset.anchors?.[id];
+          return at !== undefined && (at.x < 0 || at.y < 0 || at.x > (asset.widthUnits as number) || at.y > (asset.heightUnits as number));
+        });
+        if (outside.length > 0) {
+          issues.push(issue('render-anchor-outside-frame', `view '${name}' anchors ${outside.slice(0, 8).join(', ')}${outside.length > 8 ? ', …' : ''} outside its picture`, viewWhere));
+        }
+      }
+      continue;
+    }
+    if (asset.anchors !== undefined) {
+      issues.push(issue('anchors-on-drawn-view', `view '${name}' carries its own anchors, which only a render view does (the others take pinAnchors)`, viewWhere));
+    }
+
     if (asset.mirrorOf === undefined) continue;
+    if (isRenderView(asset.mirrorOf)) {
+      issues.push(issue('mirror-of-render', `view '${name}' mirrors '${asset.mirrorOf}', which is a render, and a render is not a frame to reflect`, viewWhere));
+      continue;
+    }
     if (asset.mirrorOf === name) {
       issues.push(issue('self-mirror', `view '${name}' mirrors itself`, viewWhere));
       continue;
@@ -716,6 +760,7 @@ export function validateDepiction(
   }
 
   /* --- anchor frame ------------------------------------------------ */
+  const rendersOnly = Object.keys(meta.views).every((name) => isRenderView(name));
   const frame = meta.views[meta.anchorFrame];
   if (frame === undefined) {
     issues.push(
@@ -730,6 +775,15 @@ export function validateDepiction(
       issue(
         'mirrored-anchor-frame',
         `anchorFrame '${meta.anchorFrame}' is a mirrored view — anchors must be authored in a real frame and reflected outward`,
+        where,
+      ),
+    );
+  } else if (isRenderView(meta.anchorFrame) && (!rendersOnly || Object.keys(meta.pinAnchors).length > 0)) {
+    // a depiction with nothing but renders has to name one; it holds no pinAnchors, and a drawn view takes over when there is one
+    issues.push(
+      issue(
+        'render-anchor-frame',
+        `anchorFrame '${meta.anchorFrame}' is a render: pinAnchors are authored in a drawn view, and a render carries its own anchors`,
         where,
       ),
     );
@@ -761,9 +815,23 @@ export function validateDepiction(
         );
       }
       // one to-do per solder point: an aliased pin anchored under any name is done
-      const missing = terminals
-        .filter((t) => [t.id, ...t.aliases].every((name) => meta.pinAnchors[name] === undefined))
-        .map((t) => t.id);
+      for (const name of Object.keys(meta.views).filter((view) => isRenderView(view))) {
+        const stray = Object.keys(meta.views[name]?.anchors ?? {}).filter((id) => !set.has(id));
+        if (stray.length === 0) continue;
+        issues.push(
+          issue(
+            'unknown-render-anchor',
+            `view '${name}' anchors ${stray.slice(0, 8).join(', ')}${stray.length > 8 ? ', …' : ''}, not a pin, pad or terminal of definition '${meta.defId}'`,
+            `${where}/${name}`,
+          ),
+        );
+      }
+      // a depiction with only renders draws no block, so there is nothing for an unanchored pin to fall back from
+      const missing = rendersOnly
+        ? []
+        : terminals
+            .filter((t) => [t.id, ...t.aliases].every((name) => meta.pinAnchors[name] === undefined))
+            .map((t) => t.id);
       if (missing.length > 0) {
         issues.push(
           issue(
