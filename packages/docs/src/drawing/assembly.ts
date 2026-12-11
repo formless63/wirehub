@@ -732,6 +732,31 @@ function layoutAssembly(drawing: Drawing, design: CableDesign, db: Db, size: { w
       return far;
     };
 
+    /**
+     * The harness labels on a segment (`Drawing.labels`): each a flag across the lead from
+     * (x1, y1) to (x2, y2) where it sits, captioned with its name over it. `across`: the lead's
+     * width, pt. A flag is never drawn on the very end of the lead (under the part there) nor on
+     * the cable's break mark at its middle.
+     */
+    const flagsOn = (segment: string | undefined, x1: number, y1: number, x2: number, y2: number, across: number): void => {
+      for (const label of (drawing.labels ?? []).filter((l) => l.segment === segment)) {
+        const inside = Math.min(0.9, Math.max(0.1, label.at));
+        const t = Math.abs(inside - 0.5) < 0.07 ? 0.4 : inside;
+        // a straight lead is measured along its length; a curved one along its curve
+        const at = y1 === y2 ? { x: x1 + (x2 - x1) * t, y: y1, angle: 0 } : alongLead(x1, y1, x2, y2, t);
+        const deg = Math.round((at.angle * 180) / Math.PI * 100) / 100;
+        const [w, h] = [7, across + 4];
+        s.art.push(
+          `<g class="ra-assembly-label" data-label="${esc(label.id)}" transform="translate(${R(at.x)} ${R(at.y)}) rotate(${R(deg)})">` +
+            `<rect x="${R(-w / 2)}" y="${R(-h / 2)}" width="${R(w)}" height="${R(h)}" fill="#fff" stroke="${INK}" stroke-width="${LINE}"/>` +
+            `<line x1="${R(-w / 2)}" y1="${R(h / 2)}" x2="${R(w / 2)}" y2="${R(-h / 2)}" stroke="${INK}" stroke-width="0.35"/></g>`,
+        );
+        const reach = Math.hypot(w, h) / 2;
+        s.labels.push(text(at.x, at.y - reach - 3, label.name, 7.5, { anchor: 'middle' }));
+        s.seen(at.y - reach - 11, at.y + reach);
+      }
+    };
+
     const fanOut = (fan: Fan, at: number, cy: number, dir: 1 | -1, half: number, dimAbove = false): number => {
       // where the legs leave the mold (its own leg points, top to bottom as drawn), else its far end
       const mold = fan.mold.art;
@@ -760,6 +785,7 @@ function layoutAssembly(drawing: Drawing, design: CableDesign, db: Db, size: { w
         s.art.push(lead(fromX, fromY, plugX, y, half, fan.coax ? leg.part.colors : [], k));
         // bands 7: a mold on this leg, over its lines; its balloon over the column (upper legs) or under it
         inlineOn(leg.segment, fromX, fromY, plugX, y, fan.coax ? Math.max(1, leg.part.colors.length) * Math.max(2.2, 2.35 * k) : half * 2, i < (fan.legs.length - 1) / 2 ? inlineUp : inlineDown);
+        flagsOn(leg.segment, fromX, fromY, plugX, y, fan.coax ? Math.max(1, leg.part.colors.length) * Math.max(2.2, 2.35 * k) : half * 2);
         s.art.push(profileSvg(leg.part, plugX, y, k, dir === -1, upright));
         const [lu, ld] = halfOf(leg.part.art, dir === -1);
         top = Math.min(top, y - lu);
@@ -838,6 +864,7 @@ function layoutAssembly(drawing: Drawing, design: CableDesign, db: Db, size: { w
     // today's spacing: the cable's break mark is set once the leads under it are placed, clear of them
     const cableAt = s.art.length;
     s.art.push(cableBand(xA, xB, axis, cableHalf));
+    flagsOn(trunk?.id, xA, axis, xB, axis, cableHalf * 2);
 
     s.box(xA, xB, axis - cableHalf, axis + cableHalf);
     for (const side of ['a', 'b'] as const) {
@@ -963,6 +990,7 @@ function layoutAssembly(drawing: Drawing, design: CableDesign, db: Db, size: { w
         // bands 7: a mold placed along the lead, on it, its balloon on the lead's far side from the cable
         const onLead: InlineDrawn[] = [];
         inlineOn(whip.segment, start, from, partAt, y, half * 2, onLead);
+        flagsOn(whip.segment, start, from, partAt, y, half * 2);
         if (onLead.length > 0) inlineBalloons(onLead, vs as 1 | -1, vs === 1 ? Math.max(...onLead.map((d) => d.y)) : Math.min(...onLead.map((d) => d.y)));
         // the lead's balloon, its leader to the middle of the run (bands 7: short of the first mold on it)
         if (whip.balloon !== undefined) {

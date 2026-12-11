@@ -9,7 +9,10 @@
  */
 
 import { spell } from '@wirehub/model';
-import { deriveLabels, labelsHtml } from '../exports/labels.ts';
+import { deriveHarnessLabels, deriveRunLabels, harnessLabelsHtml, harnessStockCell, harnessStocked, labelCover, labelsHtml, tapeContent, type WireLabel } from '../exports/labels.ts';
+import { labelPresetOf } from '../exports/label-presets.ts';
+import type { TapeContent } from '../exports/tape-label.ts';
+import { registeredTitleBlock } from '../drawing/assets.ts';
 import { resolveTestParameters, type TestParameters } from '../exports/test-params.ts';
 import { findWire, placedDesign, stockScreens, resolveTerminal, terminalKey, validateDesign, type CableDesign, type Db, endName } from '@wirehub/model';
 import { catalogDepictions, type DepictionSource } from '@wirehub/layout';
@@ -125,6 +128,37 @@ function pullList(bom: BomSheet): string {
     })
     .join('');
   return `<table class="cs-cut cs-pull"><thead><tr><th></th><th class="cs-num">Qty</th><th>Part</th><th>Description</th><th>Where</th></tr></thead><tbody>${body}</tbody></table>`;
+}
+
+/** What the sheet's labels carry besides their own lines, as the label exports print them: the part number and revision off the title block, the hub's QR setting. */
+function labelContent(header: SheetHeader): TapeContent {
+  return tapeContent({ ...(header.productPn === undefined ? {} : { pn: header.productPn }), ...(header.revision === undefined ? {} : { rev: header.revision }), design: header.designId });
+}
+
+/**
+ * The kit's harness labels: one of each to print, by the name the bench knows it and what it
+ * reads. Where a label has a stock of its own (a heat-shrink tube sized from the cable) the list
+ * says which, and a label's clear cover follows it, cut to length.
+ */
+function labelPullList(labels: readonly WireLabel[], content: TapeContent = {}): string {
+  if (labels.length === 0) return '';
+  const name = (l: WireLabel): string => l.harness?.friendly ?? l.designation;
+  if (!harnessStocked(labels)) {
+    const body = labels
+      .map((l) => `<tr><td><span class="cs-check"></span></td><td class="cs-num">1</td><td>${escapeHtml(name(l))}</td><td>${escapeHtml(l.lines.join(' · '))}</td></tr>`)
+      .join('');
+    return `<table class="cs-cut cs-pull" data-labels="harness-kit"><thead><tr><th></th><th class="cs-num">Qty</th><th>Label</th><th>Reads</th></tr></thead><tbody>${body}</tbody></table>`;
+  }
+  const row = (label: string, reads: string, stock: string, cover = false): string =>
+    `<tr${cover ? ' data-cover' : ''}><td><span class="cs-check"></span></td><td class="cs-num">1</td><td>${escapeHtml(label)}</td><td>${escapeHtml(reads)}</td><td>${escapeHtml(stock)}</td></tr>`;
+  const fallback = labelPresetOf(registeredTitleBlock().labelPreset);
+  const body = labels
+    .map((l) => {
+      const cover = labelCover(l, content, fallback);
+      return `${row(name(l), l.lines.join(' · '), harnessStockCell(l))}${cover === undefined ? '' : row(`${name(l)} cover`, '', cover.text, true)}`;
+    })
+    .join('');
+  return `<table class="cs-cut cs-pull" data-labels="harness-kit"><thead><tr><th></th><th class="cs-num">Qty</th><th>Label</th><th>Reads</th><th>Stock</th></tr></thead><tbody>${body}</tbody></table>`;
 }
 
 function cutList(design: CableDesign, db: Db, header: SheetHeader, supplied: readonly SuppliedEnd[]): string {
@@ -344,7 +378,7 @@ function suppliedHtml(s: SuppliedEnd): string {
  * Assembly
  * ------------------------------------------------------------------ */
 
-function assemblyPage(n: number, bench: Bench, design: CableDesign, db: Db, supplied: readonly SuppliedEnd[]): string {
+function assemblyPage(n: number, bench: Bench, design: CableDesign, db: Db, supplied: readonly SuppliedEnd[], header: SheetHeader): string {
   const trunk = trunkSegment(design, db);
   const wire = trunk === undefined ? undefined : findWire(db, trunk.def);
   const cols = bench.ends.map((end) => {
@@ -366,8 +400,10 @@ function assemblyPage(n: number, bench: Bench, design: CableDesign, db: Db, supp
     const steps = assemblySteps(design, db, end, sets, wire);
     return `<div>${block(end.side === 'a' ? 'Source end' : 'Destination end', `${setHtml}${stepsHtml(steps)}`)}</div>`;
   });
-  const labels = block('Wire labels', labelsHtml(deriveLabels(design, db)));
-  return `${stage(n, 'Assembly', 'shells, hardware, strain relief')}<div class="cs-cols">${cols.join('')}</div>${labels}`;
+  const labels = block('Wire labels', labelsHtml(deriveRunLabels(design, db)));
+  // the harness's own labels: fitted last, each where the design places it
+  const harness = block('Harness labels', harnessLabelsHtml(deriveHarnessLabels(design, db), labelContent(header)));
+  return `${stage(n, 'Assembly', 'shells, hardware, strain relief')}<div class="cs-cols">${cols.join('')}</div>${labels}${harness}`;
 }
 
 /* ------------------------------------------------------------------ *
@@ -558,6 +594,7 @@ export function benchSheetBody(design: CableDesign, db: Db, options: BenchSheetO
   const kit = [
     block('Sub-assemblies — build each to its own sheet first', subassembliesHtml(design, db)),
     block('Parts to pull', pullList(bom)),
+    block('Harness labels', labelPullList(deriveHarnessLabels(design, db), labelContent(header))),
     block('Tools', toolsHtml(design, db)),
     block(supplied.length > 0 ? 'Cut and stock' : 'Cut', cutList(design, db, header, supplied)),
     `<div class="cs-cols">${prep}${block('Solder', stepsHtml([solderStep(db)]))}</div>`,
@@ -581,7 +618,7 @@ export function benchSheetBody(design: CableDesign, db: Db, options: BenchSheetO
     const other = bench.ends.find((e) => e.side !== end.side);
     pages.push({ title: end.side === 'a' ? 'Source end' : 'Destination end', html: endPage(pages.length + 1, end, design, db, source, drawing, trunkId, other) });
   }
-  pages.push({ title: 'Assembly', html: assemblyPage(pages.length + 1, bench, design, db, supplied) });
+  pages.push({ title: 'Assembly', html: assemblyPage(pages.length + 1, bench, design, db, supplied, header) });
   pages.push({ title: 'Test', html: testPage(pages.length + 1, spec, db) });
 
   const out: string[] = ['<div class="cs-root cs-sheet cs-bench wh-sheet-col">', `<style>${SHEET_STYLESHEET}${BENCH_STYLESHEET}${headerFrameCss(header)}${brandSheetCss()}</style>`];

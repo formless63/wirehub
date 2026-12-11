@@ -10,7 +10,8 @@
  * - **pegs**: a numbered fixture point at every free end and at every breakout;
  * - **connectors**: a glyph at each free end naming what the end lands on;
  * - **molds**: a glyph at each breakout, named after its mechanical part;
- * - **labels**: the wire-label markers (`deriveLabels`) at their offset from each end;
+ * - **labels**: the wire-label markers (`deriveLabels`) at their offset from each end, and a
+ *   marker for each harness label a person placed, where it sits;
  * - **sleeves and tape**: a heat-shrink sleeve or tape part attached to a
  *   connector, at that connector's end.
  *
@@ -132,6 +133,13 @@ export interface FormboardMarker {
   lengthMm?: number;
   /** the extent is the part's own, not the nominal glyph */
   lengthKnown?: boolean;
+  /** a harness label's id (`CableDesign.labels`): its tick is its own, apart from the run end's wire label */
+  id?: string;
+}
+
+/** What a label tick is known by on the sheet: the run end it marks, or the harness label it is. */
+function tickKey(marker: FormboardMarker): string {
+  return marker.id === undefined ? `${marker.segment}/${marker.end}` : `harness:${marker.id}`;
 }
 
 export interface Formboard {
@@ -322,7 +330,7 @@ export function deriveFormboard(given: CableDesign, givenDb: Db, options: Formbo
 
   // designations come from the wire labels so the sheet and the label sheet agree
   const labels = deriveLabels(design, db);
-  const designations = new Map(labels.map((l) => [l.segment, l.designation]));
+  const designations = new Map(labels.filter((l) => l.harness === undefined).map((l) => [l.segment, l.designation]));
   for (const run of runs) {
     run.designation = designations.get(run.segment) ?? run.segment.toUpperCase();
     if (covered.has(run.segment)) notes.push(`${run.segment} arrives terminated from the supplier; it is drawn for layout only.`);
@@ -334,6 +342,12 @@ export function deriveFormboard(given: CableDesign, givenDb: Db, options: Formbo
   const runIds = new Set(runs.map((r) => r.segment));
   for (const label of labels) {
     if (label.core !== undefined || !runIds.has(label.segment)) continue;
+    if (label.harness !== undefined) {
+      // a harness label: a tick where it sits, named as the bench knows it
+      const run = runs.find((r) => r.segment === label.segment);
+      if (label.harness.placed && run !== undefined) markers.push({ kind: 'label', segment: label.segment, end: label.end, text: label.harness.friendly ?? label.designation, offsetMm: Math.min(label.offsetMm, run.lengthMm), id: label.harness.id });
+      continue;
+    }
     markers.push({ kind: 'label', segment: label.segment, end: label.end, text: `${label.designation}-${label.end.toUpperCase()}`, offsetMm: label.offsetMm });
   }
   for (const mechanical of design.instances.mechanical ?? []) {
@@ -669,7 +683,7 @@ function planCaptions(board: Formboard, frame: Frame, compact: boolean): Caption
       const cx = sx + ux * d;
       const cy = sy + uy * d;
       occupied.add(thickLine({ x: cx - uy * 2.6, y: cy + ux * 2.6 }, { x: cx + uy * 2.6, y: cy - ux * 2.6 }, 0.9));
-      ticks.push({ key: `${marker.segment}/${marker.end}`, centre: { x: cx, y: cy }, home: { x: cx - uy * 5.2, y: cy + ux * 5.2 }, along: { x: ux, y: uy }, flat: uprightAngle(fromStart ? run.angleDeg : run.angleDeg + 180), text: marker.text });
+      ticks.push({ key: tickKey(marker), centre: { x: cx, y: cy }, home: { x: cx - uy * 5.2, y: cy + ux * 5.2 }, along: { x: ux, y: uy }, flat: uprightAngle(fromStart ? run.angleDeg : run.angleDeg + 180), text: marker.text });
     } else {
       const len = (marker.lengthMm ?? SLEEVE_DEFAULT_MM) * S;
       const ex = sx + ux * len;
@@ -853,9 +867,9 @@ function drawBoard(board: Formboard, frame: Frame, compact = false, sink?: { occ
       const d = marker.offsetMm * S;
       const cx = sx + ux * d;
       const cy = sy + uy * d;
-      const name = plan.tick.get(`${marker.segment}/${marker.end}`) ?? { x: cx - uy * 5.2, y: cy + ux * 5.2 };
+      const name = plan.tick.get(tickKey(marker)) ?? { x: cx - uy * 5.2, y: cy + ux * 5.2 };
       out.push(
-        `<g data-marker="${escapeHtml(`${marker.segment}/${marker.end}`)}"><line x1="${n2(cx - uy * 2.6)}" y1="${n2(cy + ux * 2.6)}" x2="${n2(cx + uy * 2.6)}" y2="${n2(cy - ux * 2.6)}" stroke="${INK}" stroke-width="0.7"/>` +
+        `<g data-marker="${escapeHtml(tickKey(marker))}"><line x1="${n2(cx - uy * 2.6)}" y1="${n2(cy + ux * 2.6)}" x2="${n2(cx + uy * 2.6)}" y2="${n2(cy - ux * 2.6)}" stroke="${INK}" stroke-width="0.7"/>` +
           `<text x="${n2(name.x)}" y="${n2(name.y)}" font-size="2.8" fill="${INK}" text-anchor="middle" dominant-baseline="middle" transform="rotate(${rotate(uprightAngle(fromStart ? run.angleDeg : run.angleDeg + 180))} ${n2(name.x)} ${n2(name.y)})">${escapeHtml(marker.text)}</text></g>`,
       );
     } else {

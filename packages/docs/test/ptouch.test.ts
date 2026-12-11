@@ -61,7 +61,7 @@ describe('tape presets', () => {
     const options = labelPresetOptions();
     expect(options).toEqual(labelPresetOptions());
     expect(options.map((option) => option.value).sort()).toEqual(LABEL_PRESETS.map((preset) => preset.id).sort());
-    expect([...new Set(options.map((option) => option.group))]).toEqual(['Sheet labels', 'Dymo LabelWriter', 'Brady', ...TAPE_WIDTHS.map((width) => `Brother TZe — ${width.mm} mm`)]);
+    expect([...new Set(options.map((option) => option.group))]).toEqual(['Sheet labels', 'Dymo LabelWriter', 'Brady', ...TAPE_WIDTHS.map((width) => `Brother TZe — ${width.mm} mm`), 'Heat-shrink tube']);
     expect(options.filter((option) => option.group === 'Brother TZe — 12 mm').map((option) => option.value)).toEqual(['tze-12-335', 'tze-12-231', 'tze-12-131']);
   });
 

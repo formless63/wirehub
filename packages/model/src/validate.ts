@@ -45,6 +45,7 @@ import { makerDuplicateIssues, pnDuplicateIssues } from './part-number-health.ts
 import { benchRuleProblems } from './bench-types.ts';
 import { ruleIssuesForDesign, ruleIssuesForLibrary } from './rules.ts';
 import { declaredProcessIssues, processLibraryIssues } from './processes.ts';
+import { harnessLabelIssues } from './harness-labels.ts';
 import type { PartNumberScheme } from './part-numbers.ts';
 import { breakoutFates, breakoutIssues, inScope, segmentElectricalPaths } from './breakouts.ts';
 import { viaText } from './link-elements.ts';
@@ -1007,6 +1008,9 @@ function rawDesignIssues(design: CableDesign, db: Db): Issue[] {
   if (labour !== undefined && !(typeof labour === 'number' && Number.isFinite(labour) && labour >= 0)) {
     issues.push(issue('invalid-labour', 'labourMinutes must be a number of minutes, zero or more', 'labourMinutes'));
   }
+
+  // the harness's own labels: a malformed list refuses a save, an unknown run or part is an error (`harness-labels.ts`)
+  issues.push(...harnessLabelIssues(design));
 
   // required manufacturing processes declared by hand: malformed refuses a save, an unknown id is a warning (`processes.ts`)
   issues.push(...declaredProcessIssues(design, db));

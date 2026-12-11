@@ -935,7 +935,7 @@ export function DocumentsPane({
         <label>QR code<Select aria-label="QR code for this print" value={labelQr} onValueChange={(value) => { setUpdating(true); setLabelQr(value); }}
           options={[{ value: 'default', label: 'Hub default' }, { value: 'yes', label: 'Include QR codes' }, { value: 'no', label: 'Without QR codes' }]} /></label>
         <Button disabled={empty || pending} onClick={() => downloadExport('labels.svg')}>Download label SVG</Button>
-        <Button disabled={empty || pending || labelPresetFor({ ...labelOptions, paper: previewPaper }).kind !== 'tape'} title="Choose a Brother TZe tape stock to download P-touch files" onClick={() => downloadExport('labels.lbx')}>Download P-touch files</Button>
+        <Button disabled={empty || pending || labelPresetFor({ ...labelOptions, paper: previewPaper }).kind !== 'tape'} title="Choose a Brother TZe tape or a heat-shrink tube stock to download P-touch files" onClick={() => downloadExport('labels.lbx')}>Download P-touch files</Button>
         {ptouchOmitsQr ? <small role="status">P-touch files omit QR codes on light ink over dark tape. Choose dark ink on light tape to include them when they fit.</small> : null}
         {html?.includes('data-qr-omitted="true"') ? <small role="status">Some QR codes do not fit the printable tape width. Choose a wider stock to include them.</small> : null}
         <small>Applies to this preview, print and label downloads. Hub defaults stay unchanged. SVG downloads contain the first page; Print includes every page.</small>

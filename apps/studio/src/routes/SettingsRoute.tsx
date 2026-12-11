@@ -44,7 +44,7 @@ const FIELDS = [
   { key: 'rights', label: 'Rights / confidentiality line', hint: 'The drawing sheet’s title block and the wire spec’s footer.' },
   { key: 'website', label: 'Website', hint: 'Printed under the rights line in the Studio block.' },
   { key: 'designer', label: 'Default designer', hint: 'Printed when a drawing names none.' },
-  { key: 'labelQrUrl', label: 'Label QR address', hint: 'What a label’s QR code opens: an http(s) address with {pn}, {rev}, {design} and {label}. Empty: the part number and revision as text.' },
+  { key: 'labelQrUrl', label: 'Label QR address', hint: 'What a label’s QR code opens: an http(s) address with {pn}, {rev}, {revShort}, {design}, {label}, {friendly} and {platform}. Empty: the part number and revision as text.' },
   { key: 'filePrefix', label: 'Wire spec file prefix', hint: 'What exported wire spec files start with; empty keeps “WSS_”. Letters, digits, dot, dash, underscore; up to 16.' },
 ] as const;
 

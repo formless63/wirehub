@@ -149,7 +149,7 @@ export const BASE_EXPORTS: readonly ExportFormat[] = [
   {
     id: 'labels.lbx',
     label: 'P-touch labels (.lbx)',
-    description: 'One P-touch Editor file per wire label on Brother TZe tape (a zip of them for several; page= picks one). preset= is a tze-… tape, template= a label template.',
+    description: 'One P-touch Editor file per label on Brother TZe tape or heat-shrink tube (a zip of them for several; page= picks one). preset= is a tze-… tape or an hse-… tube, template= a label template; a harness label with a stock of its own is written for that.',
     group: 'labels',
     render: (design, db, options = {}) => {
       const frame = options.frame ?? sheetFrameFor(design, db, options, 'LABELS', 'portrait', 'strip');

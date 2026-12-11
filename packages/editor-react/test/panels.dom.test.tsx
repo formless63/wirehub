@@ -5,7 +5,8 @@
  * that their controls dispatch the intended edit — no markup snapshots.
  */
 
-import type { Db } from '@wirehub/model';
+import { MAX_HARNESS_LABELS, withHarnessLabels, type Db } from '@wirehub/model';
+import { choose } from './choose.ts';
 import type { DepictionSource } from '@wirehub/render-svg';
 import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import type { JSX, ReactNode } from 'react';
@@ -151,6 +152,63 @@ describe('Palette', () => {
       kind: 'connector',
       def: 'jst-xh-2-dc',
     });
+  });
+});
+
+describe('harness labels in the inspector', () => {
+  it('adds a harness label on the selected run, edits it and removes it', async () => {
+    const design = loadDesignFromDisk('dc-y-splitter');
+    const select = (d: typeof design): EditorState => ({ ...initialEditorState(d, db), selection: { kind: 'instance', id: 'w1' } });
+    const empty = select(design);
+    const first = harness(empty, <PartPanel state={empty} />);
+    const view = render(first.ui);
+    fireEvent.click(screen.getByRole('button', { name: 'add a harness label' }));
+    const added = withHarnessLabels(design, [{ id: 'label-1', at: { segment: 'w1', end: 'a', offsetMm: 50 } }]);
+    expect(first.dispatch).toHaveBeenCalledWith({ type: 'apply-design', design: added, description: 'added a harness label on w1', record: true });
+    view.unmount();
+
+    // a label placed on another run, or on a part, is not this run's to edit
+    const others = [...added.labels!, { id: 'far', at: { segment: 'w2', end: 'b' as const, offsetMm: 10 } }, { id: 'split', at: { mechanical: 'm1' } }];
+    const withOne = select(withHarnessLabels(design, others));
+    const second = harness(withOne, <PartPanel state={withOne} />);
+    render(second.ui);
+    expect(screen.queryByLabelText('far name')).toBeNull();
+    expect(screen.queryByLabelText('split name')).toBeNull();
+    const written = (): unknown => (second.dispatch.mock.calls.at(-1)![0] as { design: { labels: unknown } }).design.labels;
+
+    const name = screen.getByLabelText('label-1 name');
+    fireEvent.change(name, { target: { value: ' P1 end ' } });
+    fireEvent.blur(name);
+    expect(written()).toEqual([{ id: 'label-1', at: { segment: 'w1', end: 'a', offsetMm: 50 }, friendly: 'P1 end' }, ...others.slice(1)]);
+
+    const distance = screen.getByLabelText('label-1 distance, mm');
+    fireEvent.change(distance, { target: { value: '120' } });
+    fireEvent.blur(distance);
+    expect(written()).toEqual([{ id: 'label-1', at: { segment: 'w1', end: 'a', offsetMm: 120 } }, ...others.slice(1)]);
+    const calls = second.dispatch.mock.calls.length;
+    fireEvent.change(distance, { target: { value: 'far' } });
+    fireEvent.blur(distance);
+    expect(second.dispatch.mock.calls).toHaveLength(calls);
+
+    const text = screen.getByLabelText('label-1 text');
+    fireEvent.change(text, { target: { value: 'MAIN | bay 2 | | four | five' } });
+    fireEvent.blur(text);
+    expect(written()).toEqual([{ id: 'label-1', at: { segment: 'w1', end: 'a', offsetMm: 50 }, lines: ['MAIN', 'bay 2', 'four'] }, ...others.slice(1)]);
+
+    await choose('label-1 measured from', 'Destination end');
+    expect(written()).toEqual([{ id: 'label-1', at: { segment: 'w1', end: 'b', offsetMm: 50 } }, ...others.slice(1)]);
+
+    fireEvent.click(screen.getByRole('button', { name: 'remove label-1' }));
+    expect(written()).toEqual(others.slice(1));
+  });
+
+  it('offers no more once the design carries the most it may', () => {
+    const design = loadDesignFromDisk('dc-y-splitter');
+    const full = withHarnessLabels(design, Array.from({ length: MAX_HARNESS_LABELS }, (_, i) => ({ id: `label-${i + 1}`, at: { mechanical: 'm1' } })));
+    const state: EditorState = { ...initialEditorState(full, db), selection: { kind: 'instance', id: 'w1' } };
+    const { ui } = harness(state, <PartPanel state={state} />);
+    render(ui);
+    expect((screen.getByRole('button', { name: 'add a harness label' }) as HTMLButtonElement).disabled).toBe(true);
   });
 });
 

@@ -26,6 +26,7 @@ import type {
   TerminalRef,
 } from './model.ts';
 import { SUBASSEMBLY_SCHEMA_VERSION } from './model.ts';
+import { withHarnessLabels } from './harness-labels.ts';
 
 const ID_PREFIX: Record<InstanceKind, string> = {
   connector: 'j',
@@ -84,7 +85,8 @@ export function addInstance(
  * that is not there is not a fact, it is a dangling reference. The same goes
  * for what hangs off it: mechanical parts attached to it (a shell, and the
  * screws attached to that shell) and a breakout whose trunk, legs or housed
- * parts include it. Every other instance list is kept as it is. */
+ * parts include it, and a harness label placed on it or on a part that went
+ * with it. Every other instance list is kept as it is. */
 export function removeInstance(design: CableDesign, id: string): CableDesign {
   const gone = new Set([id]);
   const mechanical = design.instances.mechanical;
@@ -107,8 +109,10 @@ export function removeInstance(design: CableDesign, id: string): CableDesign {
       !b.legs.some((leg) => leg.segment === id) &&
       !(b.housed ?? []).includes(id),
   );
+  // a harness label placed on the run or the part that goes is gone with it
+  const labels = design.labels?.filter((label) => !gone.has('segment' in label.at ? label.at.segment : label.at.mechanical));
   return dropUnlandedPigtails({
-    ...design,
+    ...(labels === undefined || labels.length === design.labels?.length ? design : withHarnessLabels(design, labels)),
     instances: {
       ...design.instances,
       connectors: design.instances.connectors.filter((i) => i.id !== id),

@@ -18,7 +18,7 @@
 import { registeredBrandFont, registeredTitleBlock } from '../drawing/assets.ts';
 import { PT_PER_MM, END_MARGIN_MM, isDarkTape, tapeLayout, type TapeLayout } from './tape-label.ts';
 import { labelPresetOf, type LabelPreset } from './label-presets.ts';
-import { tapeContent, type LabelSheetOptions, type WireLabel } from './labels.ts';
+import { labelOwnPreset, tapeContent, type LabelSheetOptions, type WireLabel } from './labels.ts';
 import { zipStored } from './table.ts';
 
 export interface LbxPrinter {
@@ -131,7 +131,7 @@ export interface LbxOptions {
 
 /** The two XML parts of one label's `.lbx`. */
 export function lbxParts(label: WireLabel, preset: LabelPreset, options: LabelSheetOptions = {}, lbx: LbxOptions = {}): LbxFile {
-  if (preset.kind !== 'tape' || preset.tape === undefined) throw new Error(`'${preset.id}' is not a P-touch tape; use one of the tze-… presets.`);
+  if (preset.kind !== 'tape' || preset.tape === undefined) throw new Error(`'${preset.id}' is not a P-touch tape; use one of the tze-… or hse-… presets.`);
   const layout = tapeLayout(label, preset, tapeContent(options));
   const { tape } = layout;
   const printer = lbx.printer ?? lbxPrinterOf(options.printer);
@@ -225,11 +225,11 @@ export function lbxFileName(label: WireLabel, design?: string): string {
   return `${[design, label.id].filter((v): v is string => v !== undefined && v !== '').map(safe).join('-')}.lbx`;
 }
 
-/** The tape preset an `.lbx` is made for: the one asked for (a tape), else the hub's if it is a tape, else TZe-335 12 mm white on black. */
+/** The tape preset an `.lbx` is made for: the one asked for (a tape or a tube), else the hub's if it is one, else TZe-335 12 mm white on black. */
 export function lbxPresetFor(options: LabelSheetOptions): LabelPreset {
   const asked = labelPresetOf(options.preset);
   if (asked !== undefined) {
-    if (asked.kind !== 'tape') throw new Error(`'${asked.id}' is not a P-touch tape; use one of the tze-… presets.`);
+    if (asked.kind !== 'tape') throw new Error(`'${asked.id}' is not a P-touch tape; use one of the tze-… or hse-… presets.`);
     return asked;
   }
   const hub = labelPresetOf(registeredTitleBlock().labelPreset);
@@ -254,7 +254,8 @@ export function lbxExport(labels: readonly WireLabel[], options: LabelSheetOptio
   const all = labels.flatMap((l) => Array.from({ length: copies }, () => l));
   const pick = options.page === undefined ? undefined : all[Math.min(Math.max(1, Math.floor(options.page)), all.length) - 1];
   const chosen = pick === undefined ? labels : [pick];
-  const files = chosen.map((l) => ({ label: l, ...lbxFile(l, preset, options, lbx) }));
+  // a harness label with a stock of its own is written for that tape or tube, not the export's
+  const files = chosen.map((l) => ({ label: l, ...lbxFile(l, labelOwnPreset(l) ?? preset, options, lbx) }));
   const notes = [...new Set(files.flatMap((f) => f.notes))];
   if (files.length === 1) {
     const only = files[0] as (typeof files)[number];

@@ -36,6 +36,8 @@ import {
   findPcba,
   pcbaName,
   findWire,
+  harnessLabelPlace,
+  harnessLabelsOf,
   placedDesign,
   resolveTerminal,
   terminalKey,
@@ -396,6 +398,23 @@ export interface Drawing {
    * the centre (several on one segment spread evenly). Absent before bands 7, or when there is none.
    */
   inlineParts?: InlinePart[];
+  /**
+   * The harness labels a person placed (`CableDesign.labels`) that sit on a run: the assembly view
+   * flags each where it sits. Absent when the design has none (or none with a place on the cable).
+   */
+  labels?: DrawnLabel[];
+}
+
+/** A harness label on a run (`Drawing.labels`). */
+export interface DrawnLabel {
+  /** the label's id */
+  id: string;
+  /** what the flag is captioned: the label's short name, else its id in capitals */
+  name: string;
+  /** the segment it sits on */
+  segment: string;
+  /** where along the segment, 0 at its `a` end to 1 at its `b` end */
+  at: number;
 }
 
 /** A mold placed along a segment (`Drawing.inlineParts`). */
@@ -1598,6 +1617,21 @@ export function deriveDrawing(design: CableDesign, db: Db, meta: DrawingMeta = {
       }
     }
   }
+  // the harness's own labels, each where it sits on its run
+  const drawnLabels: DrawnLabel[] = [];
+  for (const label of harnessLabelsOf(design)) {
+    const place = harnessLabelPlace(design, label);
+    if (place === undefined) continue;
+    const length = design.instances.segments.find((s) => s.id === place.segment)?.lengthMm;
+    const along = length === undefined || length <= 0 ? 0 : Math.min(1, Math.max(0, place.offsetMm / length));
+    const friendly = typeof label.friendly === 'string' ? label.friendly.trim() : undefined;
+    drawnLabels.push({
+      id: label.id,
+      name: friendly === undefined || friendly === '' ? label.id.toUpperCase() : friendly.slice(0, 40),
+      segment: place.segment,
+      at: Math.round((place.end === 'a' ? along : 1 - along) * 1000) / 1000,
+    });
+  }
   // discrete parts: referenced by designator, named plainly ("180 Ω
   // resistor" — what it is, not the catalog's note on what it is for)
   const componentLines = new Map<string, string[]>();
@@ -1687,6 +1721,7 @@ export function deriveDrawing(design: CableDesign, db: Db, meta: DrawingMeta = {
     ...(endViews.length === 0 ? {} : { endViews }),
     ...(current ? { leadBom } : {}),
     ...(inlineParts.length === 0 ? {} : { inlineParts }),
+    ...(drawnLabels.length === 0 ? {} : { labels: drawnLabels }),
   };
 }
 

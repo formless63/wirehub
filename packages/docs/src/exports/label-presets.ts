@@ -8,6 +8,9 @@
  * - `tape`: a Brother P-touch TZe laminated tape (cs-gqbj), one label per page, the page being
  *   the tape's width by the label's length; the tape's colour, ink colour and P-touch paper
  *   values ride on `tape`. The length is fixed, or `auto` (as long as the text).
+ *   A printed heat-shrink tube (`hse-…`) is a tape too: it is printed with the printer set to a
+ *   TZe width, so everything that draws or writes a tape reads the same numbers, and `tape.tube`
+ *   says what differs (the tube's own width and the cable it fits).
  *
  * The sizes are each product's nominal label size from the maker's catalogue.
  * Part numbers differ by region and colour, so a label printer's stock is
@@ -83,6 +86,19 @@ export interface TapeStock {
   length: 'auto' | number;
   /** the shortest an auto-length label is (mm) */
   minLengthMm: number;
+  /** a printed heat-shrink tube, not a laminated tape: `width` is then the TZe width the printer is set to */
+  tube?: TubeStock;
+}
+
+/**
+ * A printed heat-shrink tube: its own flattened width, its shrink ratio, and the range of cable
+ * outside diameters it fits (it slides over the largest before shrinking and grips the smallest after).
+ */
+export interface TubeStock {
+  widthMm: number;
+  ratio: '2:1';
+  odMinMm: number;
+  odMaxMm: number;
 }
 
 const TAPE_BLACK = '#000000';
@@ -130,6 +146,44 @@ function tapePresets(): LabelPreset[] {
   return out;
 }
 
+/**
+ * The 2:1 heat-shrink tube sizes: the tube's width, the cable outside diameters it fits, and the
+ * TZe width the printer is set to for it (whose printable dots and `.lbx` paper values it prints with).
+ */
+const TUBES: readonly (TubeStock & { tapeMm: number })[] = [
+  { widthMm: 5.8, ratio: '2:1', odMinMm: 1.7, odMaxMm: 3.2, tapeMm: 6 },
+  { widthMm: 8.8, ratio: '2:1', odMinMm: 2.6, odMaxMm: 5.1, tapeMm: 9 },
+  { widthMm: 11.7, ratio: '2:1', odMinMm: 3.6, odMaxMm: 7.0, tapeMm: 12 },
+  { widthMm: 17.7, ratio: '2:1', odMinMm: 5.4, odMaxMm: 10.6, tapeMm: 18 },
+  { widthMm: 23.6, ratio: '2:1', odMinMm: 7.3, odMaxMm: 14.3, tapeMm: 24 },
+];
+
+const SRC_TUBE =
+  "Brother HSe heat shrink tube data sheet (2:1 tube): each tube's width and the range of cable outside diameters it fits. " +
+  'Inferred, not from the data sheet: that the stated width is the tube laid flat; that the print sits in the printable band of the TZe tape of the nearest width ' +
+  '(6, 9, 12, 18 and 24 mm), which is how the printer is set for a tube cassette, and so the `.lbx` paper values, which are that TZe width\'s (see TAPE_WIDTHS for which of those are confirmed); ' +
+  'black print on white tube. Order codes differ by region and maker and are not listed: confirm the size against the cassette.';
+
+/** `17.7 mm (0.70 in)` */
+export function mmAndInches(mm: number): string {
+  return `${mm} mm (${(mm / 25.4).toFixed(2)} in)`;
+}
+
+function tubePresets(): LabelPreset[] {
+  return TUBES.flatMap(({ tapeMm, ...tube }) => {
+    const width = tapeWidthOf(tapeMm);
+    if (width === undefined) return [];
+    return [{
+      id: `hse-${tube.widthMm}`,
+      label: `Heat-shrink tube ${mmAndInches(tube.widthMm)}, cable ${tube.odMinMm} to ${tube.odMaxMm} mm (prints as ${tapeMm} mm tape)`,
+      kind: 'tape' as const,
+      layout: { pageWidth: 50, pageHeight: width.mm, columns: 1, rows: 1, labelWidth: 50, labelHeight: width.mm, marginLeft: 0, marginTop: 0, gapX: 0, gapY: 0 },
+      tape: { code: `HSe ${tube.widthMm} mm`, width, tapeColor: TAPE_WHITE, inkColor: TAPE_BLACK, colors: 'black on white', clear: false, length: 'auto' as const, minLengthMm: 20, tube },
+      src: SRC_TUBE,
+    }];
+  });
+}
+
 const roll = (width: number, height: number): LabelSheetLayout => ({
   pageWidth: width, pageHeight: height, columns: 1, rows: 1, labelWidth: width, labelHeight: height, marginLeft: 0, marginTop: 0, gapX: 0, gapY: 0,
 });
@@ -157,6 +211,7 @@ export const LABEL_PRESETS: readonly LabelPreset[] = [
   { id: 'brady-m21-25x51', label: 'Brady M21 label (25 × 51 mm)', kind: 'roll', layout: roll(50.8, 25.4), src: 'Brady BMP21 / M210 series label, nominal 1 in × 2 in; confirm against the cartridge.' },
   { id: 'brady-m61-25x76', label: 'Brady M611 label (25 × 76 mm)', kind: 'roll', layout: roll(76.2, 25.4), src: 'Brady M611 / BMP61 series label, nominal 1 in × 3 in; confirm against the cartridge.' },
   ...tapePresets(),
+  ...tubePresets(),
 ];
 
 export const LABEL_PRESET_IDS: readonly string[] = LABEL_PRESETS.map((p) => p.id);
@@ -170,12 +225,27 @@ export function defaultLabelPreset(paper: 'A4' | 'letter'): LabelPreset {
   return LABEL_PRESETS.find((p) => p.id === (paper === 'letter' ? 'letter-5160' : 'a4-l7160')) as LabelPreset;
 }
 
-/** Stable picker order: sheets, roll families, then tapes from narrow to wide. */
+/** The tube presets, narrowest first. */
+export function tubePresetList(): LabelPreset[] {
+  return LABEL_PRESETS.filter((p) => p.tape?.tube !== undefined).sort((a, b) => (a.tape?.tube?.widthMm ?? 0) - (b.tape?.tube?.widthMm ?? 0));
+}
+
+/** The heat-shrink tube for a cable: the smallest whose range holds the outside diameter; none when it is thinner or thicker than every tube fits. */
+export function tubePresetForOd(odMm: number): LabelPreset | undefined {
+  return tubePresetList().find((p) => {
+    const tube = p.tape?.tube as TubeStock;
+    return odMm >= tube.odMinMm && odMm <= tube.odMaxMm;
+  });
+}
+
+/** Stable picker order: sheets, roll families, tapes from narrow to wide, then heat-shrink tubes from narrow to wide. */
 export function labelPresetOptions(): { value: string; label: string; group: string }[] {
   const groupOf = (preset: LabelPreset): string => preset.kind === 'sheet' ? 'Sheet labels'
+    : preset.tape?.tube !== undefined ? 'Heat-shrink tube'
     : preset.tape !== undefined ? `Brother TZe — ${preset.tape.width.mm} mm`
     : preset.id.startsWith('dymo-') ? 'Dymo LabelWriter' : 'Brady';
   const orderOf = (preset: LabelPreset): number => preset.kind === 'sheet' ? 0
+    : preset.tape?.tube !== undefined ? 1000 + preset.tape.tube.widthMm
     : preset.tape !== undefined ? 100 + preset.tape.width.mm
     : preset.id.startsWith('dymo-') ? 1 : 2;
   return LABEL_PRESETS.map((preset, index) => ({ preset, index })).sort((a, b) => orderOf(a.preset) - orderOf(b.preset) || a.index - b.index)

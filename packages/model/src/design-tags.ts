@@ -44,3 +44,18 @@ export function retagDesign(design: CableDesign, add: readonly string[], remove:
   if (after.length === before.length && after.every((t, i) => t === before[i])) return design;
   return withDesignTags(design, after);
 }
+
+/**
+ * The value of a design's tag in a namespace: the rest of the first tag written `<namespace>/…`
+ * (`platform/utp` in the namespace `platform` is `utp`), the namespace matched whatever its case.
+ * `undefined` when no tag is in it. A namespace is a convention of the slash, not a field.
+ */
+export function tagValue(tags: readonly string[] | undefined, namespace: string): string | undefined {
+  const prefix = `${namespace.toLowerCase()}/`;
+  for (const tag of tags ?? []) {
+    if (typeof tag !== 'string' || !tag.toLowerCase().startsWith(prefix)) continue;
+    const value = tag.slice(prefix.length).trim();
+    if (value !== '') return value;
+  }
+  return undefined;
+}
