@@ -1,5 +1,18 @@
 # Changelog
 
+## [0.11.0](https://github.com/formless63/wirehub/compare/v0.10.0...v0.11.0) (2026-12-12)
+
+
+### Features
+
+* add guarded CAD imports, revision review and variant build planning ([00bec42](https://github.com/formless63/wirehub/commit/00bec426f3be4a6a80bbc14de6126189f2a919e4))
+* merge workshop planning and dependency updates ([#52](https://github.com/formless63/wirehub/issues/52)) ([4c334e9](https://github.com/formless63/wirehub/commit/4c334e9ce7db7e462c43402a241860f5cb4e7911))
+
+
+### Bug Fixes
+
+* **deps:** update HTTP, process and XML dependencies ([ecbcd71](https://github.com/formless63/wirehub/commit/ecbcd71c9bef61a9b831cc0b0f53ff397d7e5923))
+
 ## [0.10.0](https://github.com/formless63/wirehub/compare/v0.9.0...v0.10.0) (2026-12-10)
 
 
