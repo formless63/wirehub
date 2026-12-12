@@ -13,6 +13,7 @@ import type { UnitTest } from '../../src/units.ts';
 
 export interface UnitTestFilter {
   unit?: string;
+  units?: ReadonlySet<string>;
   design?: string;
 }
 
@@ -24,7 +25,7 @@ export interface UnitTestStore {
   renameDesign?(from: string, to: string): Promise<void>;
 }
 
-const matches = (t: UnitTest, f: UnitTestFilter): boolean => (f.unit === undefined || t.unit === f.unit) && (f.design === undefined || t.design === f.design);
+const matches = (t: UnitTest, f: UnitTestFilter): boolean => (f.units === undefined || f.units.has(t.unit)) && (f.unit === undefined || t.unit === f.unit) && (f.design === undefined || t.design === f.design);
 const newestFirst = (a: UnitTest, b: UnitTest): number => b.at.localeCompare(a.at) || b.id.localeCompare(a.id);
 
 export function memoryUnitTestStore(): UnitTestStore {

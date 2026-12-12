@@ -11,6 +11,8 @@ import { cleanup, fireEvent, render, screen, within } from '@testing-library/rea
 import type { JSX, ReactNode } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
+import { IntegrationDetailsContext } from '../src/integration-details.ts';
+import { editedNote, sourceLabel } from '../src/panels/source-label.ts';
 import { EditorContext } from '../src/context.ts';
 import { deriveFlow, type EditorNode } from '../src/derive.ts';
 import { diskDepictions, loadDbFromDisk, loadDesignFromDisk } from './fixture.ts';
@@ -100,6 +102,40 @@ describe('derived panels', () => {
       type: 'set-notes',
       notes: [...(base.design.notes ?? []), floatingEndNote('w1:core-brown.center@b')],
     });
+  });
+
+  it('keeps guide instructions and authored prose intact when hiding generated citations', () => {
+    const guide = 'Set 2026-09-10 by the example.v2 agent for the owner: offset 1.5 mm, do not trim';
+    expect(sourceLabel(guide, false)).toBe('Set 2026-09-10: offset 1.5 mm, do not trim');
+    expect(sourceLabel(guide, true)).toBe(guide);
+    expect(sourceLabel('AGENTS.md pad clearance', false)).toBe('Project instructions pad clearance');
+    expect(sourceLabel('Spacing (edge, AGENTS.md) 2 mm', false)).toBe('Spacing (edge, project instructions) 2 mm');
+    const prose = 'Ask the agent about AGENTS.md and the cleaning agent.';
+    expect(sourceLabel(prose, false)).toBe(prose);
+    expect(sourceLabel(prose, false, 'note')).toBe(prose);
+  });
+
+  it('edits the original design note and never saves its display citation', () => {
+    const raw = 'Leave 3 mm per SPEC.md / AGENTS.md guidance.';
+    const state = initialEditorState({ ...loadDesignFromDisk('de9-terminal-board'), notes: [raw] }, db);
+    const { dispatch, ui } = harness(state, <NotesPanel state={state} />);
+    const { rerender } = render(ui);
+    const field = screen.getByRole('textbox', { name: 'design note 1' }) as HTMLTextAreaElement;
+    const visible = 'Leave 3 mm per SPEC.md / project instructions guidance.';
+    expect(field.value).toBe(visible);
+    fireEvent.focus(field);
+    expect(field.value).toBe(visible);
+    fireEvent.blur(field);
+    expect(dispatch).not.toHaveBeenCalled();
+    fireEvent.focus(field);
+    fireEvent.change(field, { target: { value: field.value + ' Check fit.' } });
+    fireEvent.blur(field);
+    expect(dispatch).toHaveBeenCalledWith({ type: 'set-notes', notes: [raw + ' Check fit.'] });
+    expect(editedNote(raw, 'Updated guidance.', false)).toBe('Updated guidance.');
+    expect(editedNote('Other note', visible, false)).toBe(visible);
+    expect(editedNote(raw, visible + visible, false)).toBe(visible + visible);
+    rerender(<IntegrationDetailsContext.Provider value={true}>{ui}</IntegrationDetailsContext.Provider>);
+    expect((screen.getByRole('textbox', { name: 'design note 1' }) as HTMLTextAreaElement).value).toBe(raw);
   });
 
   it('edits design notes: add, change, remove', () => {

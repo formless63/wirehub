@@ -179,11 +179,11 @@ Wire,WIR-00005,"DC power cable, 2 × 24 AWG, red/black",0.98,ft,wire run,w1,,Ø 
 exports[`dc-pigtail-lead > the CSV exports match their snapshots > continuity.csv 1`] = `
 "type,id,net,signal,from,to,expect,limit,unit,test_volts,duration_s,note
 net-pin,net/net-1/j1.1,net-1,power,j1.1,,on-net,,,,,
-net-pin,net/net-1/w1.red,net-1,power,w1.red,,on-net,,,,,
+net-pin,net/net-1/w1.red@b,net-1,power,w1.red@b,,on-net,,,,,
 net-pin,net/net-2/j1.2,net-2,ground,j1.2,,on-net,,,,,
-net-pin,net/net-2/w1.black,net-2,ground,w1.black,,on-net,,,,,
+net-pin,net/net-2/w1.black@b,net-2,ground,w1.black@b,,on-net,,,,,
 isolation,isolation/power vs ground/j1:1|j1:2,,,j1.1,j1.2,open,10,Mohm,100,1,power vs ground (a)
-isolation,isolation/power vs ground/w1:black@b|w1:red@b,,,w1.black,w1.red,open,10,Mohm,100,1,power vs ground (unassigned)
+isolation,isolation/power vs ground/w1:black@b|w1:red@b,,,w1.black@b,w1.red@b,open,10,Mohm,100,1,power vs ground (b)
 "
 `;
 
@@ -222,20 +222,20 @@ exports[`dc-pigtail-lead > the CSV exports match their snapshots > continuity.js
       "net": "net-2"
     },
     {
-      "id": "w1.black",
+      "id": "w1.black@b",
       "instance": "w1",
       "terminal": "black",
       "label": "0 V",
-      "end": "unassigned",
+      "end": "b",
       "signal": "ground",
       "net": "net-2"
     },
     {
-      "id": "w1.red",
+      "id": "w1.red@b",
       "instance": "w1",
       "terminal": "red",
       "label": "+V",
-      "end": "unassigned",
+      "end": "b",
       "signal": "power",
       "net": "net-1"
     }
@@ -246,7 +246,7 @@ exports[`dc-pigtail-lead > the CSV exports match their snapshots > continuity.js
       "signal": "power",
       "points": [
         "j1.1",
-        "w1.red"
+        "w1.red@b"
       ]
     },
     {
@@ -254,7 +254,7 @@ exports[`dc-pigtail-lead > the CSV exports match their snapshots > continuity.js
       "signal": "ground",
       "points": [
         "j1.2",
-        "w1.black"
+        "w1.black@b"
       ]
     }
   ],
@@ -271,9 +271,9 @@ exports[`dc-pigtail-lead > the CSV exports match their snapshots > continuity.js
     },
     {
       "id": "isolation/power vs ground/w1:black@b|w1:red@b",
-      "a": "w1.black",
-      "b": "w1.red",
-      "end": "unassigned",
+      "a": "w1.black@b",
+      "b": "w1.red@b",
+      "end": "b",
       "rule": "power vs ground",
       "netA": "net-2",
       "netB": "net-1"
@@ -516,8 +516,8 @@ isolation,isolation/power vs ground/j2:1|j2:2,,,j2.1,j2.2,open,10,Mohm,100,1,pow
 isolation,isolation/power vs ground/j2:1|j3:2,,,j2.1,j3.2,open,10,Mohm,100,1,power vs ground (b)
 isolation,isolation/power vs ground/j2:2|j3:1,,,j2.2,j3.1,open,10,Mohm,100,1,power vs ground (b)
 isolation,isolation/power vs ground/j3:1|j3:2,,,j3.1,j3.2,open,10,Mohm,100,1,power vs ground (b)
-open,open/w1:drain@a,,,W1 drain (source end),,open,,,,,unterminated: Not terminated at either end: this design carries the conductor but does not use it. Design note 1 covers it.
-open,open/w1:drain@b,,,W1 drain (destination end),,open,,,,,unterminated: Not terminated at either end: this design carries the conductor but does not use it.
+open,open/w1:drain@a,,,W1 drain (source end),,inspect,,,,,unterminated: Check both ends are insulated and clear of other conductors. Not terminated at either end: this design carries the conductor but does not use it. Design note 1 covers it.
+open,open/w1:drain@b,,,W1 drain (destination end),,inspect,,,,,unterminated: Check both ends are insulated and clear of other conductors. Not terminated at either end: this design carries the conductor but does not use it.
 "
 `;
 
@@ -688,13 +688,13 @@ exports[`dc-y-splitter > the CSV exports match their snapshots > continuity.json
       "id": "open/w1:drain@a",
       "kind": "unterminated",
       "point": "W1 drain (source end)",
-      "why": "Not terminated at either end: this design carries the conductor but does not use it. Design note 1 covers it."
+      "why": "Check both ends are insulated and clear of other conductors. Not terminated at either end: this design carries the conductor but does not use it. Design note 1 covers it."
     },
     {
       "id": "open/w1:drain@b",
       "kind": "unterminated",
       "point": "W1 drain (destination end)",
-      "why": "Not terminated at either end: this design carries the conductor but does not use it."
+      "why": "Check both ends are insulated and clear of other conductors. Not terminated at either end: this design carries the conductor but does not use it."
     }
   ]
 }
@@ -770,9 +770,9 @@ net-pin,net/net-7/j2.4,net-7,other,j2.4,,on-net,,,,,
 net-pin,net/net-7/j2.6,net-7,other,j2.6,,on-net,,,,,
 net-pin,net/net-8/j2.7,net-8,other,j2.7,,on-net,,,,,
 net-pin,net/net-8/j2.8,net-8,other,j2.8,,on-net,,,,,
-open,open/w1:drain@b,,,W1 drain (destination end),,open,,,,,"cut-end: Terminated at the other end and deliberately open here — the house drain/shield policy, not a missed joint. Design note 1 covers it."
-open,open/w1:pair-2.b@a,,,W1 pair 2 · orange (source end),,open,,,,,unterminated: Not terminated at either end: this design carries the conductor but does not use it. Design note 2 covers it.
-open,open/w1:pair-2.b@b,,,W1 pair 2 · orange (destination end),,open,,,,,unterminated: Not terminated at either end: this design carries the conductor but does not use it. Design note 2 covers it.
+open,open/w1:drain@b,,,W1 drain (destination end),,inspect,,,,,"cut-end: Inspect cutback and insulation. Keep clear of j2:1, j2:2, j2:3, j2:4, j2:5, j2:6, j2:7, j2:8, j2:9, j2:shell. Connected at the other end. Check isolation from the local contacts only. Design note 1 covers it."
+open,open/w1:pair-2.b@a,,,W1 pair 2 · orange (source end),,inspect,,,,,unterminated: Check both ends are insulated and clear of other conductors. Not terminated at either end: this design carries the conductor but does not use it. Design note 2 covers it.
+open,open/w1:pair-2.b@b,,,W1 pair 2 · orange (destination end),,inspect,,,,,unterminated: Check both ends are insulated and clear of other conductors. Not terminated at either end: this design carries the conductor but does not use it. Design note 2 covers it.
 open,open/j1:9,,,J1 pin 9,,open,,,,,"unused-pin: DE-9 female, pins by number pin 9 carries no connection in this design."
 open,open/j2:9,,,J2 pin 9,,open,,,,,"unused-pin: DE-9 female, pins by number pin 9 carries no connection in this design."
 open,open/j2:shell,,,J2 shell,,open,,,,,"unused-pin: DE-9 female, pins by number pin shell carries no connection in this design."
@@ -1040,19 +1040,19 @@ exports[`de9-crossover > the CSV exports match their snapshots > continuity.json
       "id": "open/w1:drain@b",
       "kind": "cut-end",
       "point": "W1 drain (destination end)",
-      "why": "Terminated at the other end and deliberately open here — the house drain/shield policy, not a missed joint. Design note 1 covers it."
+      "why": "Inspect cutback and insulation. Keep clear of j2:1, j2:2, j2:3, j2:4, j2:5, j2:6, j2:7, j2:8, j2:9, j2:shell. Connected at the other end. Check isolation from the local contacts only. Design note 1 covers it."
     },
     {
       "id": "open/w1:pair-2.b@a",
       "kind": "unterminated",
       "point": "W1 pair 2 · orange (source end)",
-      "why": "Not terminated at either end: this design carries the conductor but does not use it. Design note 2 covers it."
+      "why": "Check both ends are insulated and clear of other conductors. Not terminated at either end: this design carries the conductor but does not use it. Design note 2 covers it."
     },
     {
       "id": "open/w1:pair-2.b@b",
       "kind": "unterminated",
       "point": "W1 pair 2 · orange (destination end)",
-      "why": "Not terminated at either end: this design carries the conductor but does not use it. Design note 2 covers it."
+      "why": "Check both ends are insulated and clear of other conductors. Not terminated at either end: this design carries the conductor but does not use it. Design note 2 covers it."
     },
     {
       "id": "open/j1:9",
@@ -1126,7 +1126,7 @@ net-pin,net/net-4/u1.tb.1,net-4,other,u1.tb.1,,on-net,,,,,
 net-pin,net/net-5/j1.shell,net-5,ground,j1.shell,,on-net,,,,,
 net-pin,net/net-5/u1.tb.4,net-5,ground,u1.tb.4,,on-net,,,,,
 continuity,path/j1:3->j1:8,,,j1.3,j1.8,resistance,120,ohm,,,R1 120 Ω
-open,open/w1:pair-2.b@b,,,W1 pair 2 · orange (destination end),,open,,,,,"cut-end: Terminated at the other end and deliberately open here — the house drain/shield policy, not a missed joint. Design note 1 covers it."
+open,open/w1:pair-2.b@b,,,W1 pair 2 · orange (destination end),,inspect,,,,,"cut-end: Inspect cutback and insulation. Keep clear of u1:A, u1:B, u1:GND, u1:SHLD, u1:tb.1, u1:tb.2, u1:tb.3, u1:tb.4. Connected at the other end. Check isolation from the local contacts only. Design note 1 covers it."
 open,open/j1:1,,,J1 pin 1,,open,,,,,"unused-pin: DE-9 male, pins by number pin 1 carries no connection in this design."
 open,open/j1:2,,,J1 pin 2,,open,,,,,"unused-pin: DE-9 male, pins by number pin 2 carries no connection in this design."
 open,open/j1:4,,,J1 pin 4,,open,,,,,"unused-pin: DE-9 male, pins by number pin 4 carries no connection in this design."
@@ -1324,7 +1324,7 @@ exports[`de9-terminal-board > the CSV exports match their snapshots > continuity
       "id": "open/w1:pair-2.b@b",
       "kind": "cut-end",
       "point": "W1 pair 2 · orange (destination end)",
-      "why": "Terminated at the other end and deliberately open here — the house drain/shield policy, not a missed joint. Design note 1 covers it."
+      "why": "Inspect cutback and insulation. Keep clear of u1:A, u1:B, u1:GND, u1:SHLD, u1:tb.1, u1:tb.2, u1:tb.3, u1:tb.4. Connected at the other end. Check isolation from the local contacts only. Design note 1 covers it."
     },
     {
       "id": "open/j1:1",

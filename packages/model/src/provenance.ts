@@ -90,6 +90,16 @@ export interface CadSource {
   project: string;
   /** the item's stable key within the project */
   item: string;
+  /** Explicit selection when supplied by the publisher. */
+  variant?: string;
+  /** Which of the supplied model files the publisher selected for this part. */
+  modelRole?: 'step' | 'stl' | 'glb';
+  /** Monotonic ordering supplied by the source, independent of the display label. */
+  sequence?: number;
+  /** Immutable CAD receipt id, distinct from a library release. */
+  receipt?: string;
+  /** The normalized publish kind, including the distinction between a shell and a mold. */
+  kind?: string;
   /** the saved revision's id in the source system */
   revision: string;
   /** how people name that revision (`Rev3`) */
@@ -110,6 +120,7 @@ export interface CadSource {
  * longer hashes to `accepted.sha256` (when a person accepted a later one), else to `sha256`.
  */
 export interface CadFitBinding {
+  profile?: 'cad';
   /** the design id */
   design: string;
   /** `breakout:<id>`, `end:<segment>@<a|b>` or `shell:<instance>` */
@@ -275,11 +286,17 @@ export function recordMetaIssues(record: object, where: string): Issue[] {
     const shaped =
       isObject(cad) &&
       ['system', 'project', 'item', 'revision', 'publishedAt'].every((k) => isText(cad[k])) &&
-      ['revisionLabel', 'reviewedBy'].every((k) => cad[k] === undefined || isText(cad[k])) &&
+      (cad['sequence'] === undefined || (Number.isSafeInteger(cad['sequence']) && (cad['sequence'] as number) >= 0)) &&
+      (cad['receipt'] === undefined || (typeof cad['receipt'] === 'string' && /^[0-9a-f]{64}$/.test(cad['receipt']))) &&
+      ['revisionLabel', 'reviewedBy', 'variant', 'kind'].every((k) => cad[k] === undefined || isText(cad[k])) &&
       (cad['url'] === undefined || isSourceUrl(cad['url'])) &&
       Array.isArray(files) &&
       files.length <= 50 &&
       files.every((f) => isObject(f) && isText(f['role']) && isText(f['name']) && typeof f['sha256'] === 'string' && /^[0-9a-f]{64}$/.test(f['sha256']) && Number.isInteger(f['bytes']));
+    const role = isObject(cad) ? cad['modelRole'] : undefined;
+    if (role !== undefined && (!['step', 'stl', 'glb'].some((r) => r === role) || !Array.isArray(files) || files.filter((f) => isObject(f) && f['role'] === role).length !== 1)) {
+      bad('record-cad-source', 'cadSource.modelRole must identify exactly one step, stl or glb file.');
+    }
     const fit = isObject(cad) ? cad['fitContext'] : undefined;
     const sha = (v: unknown): boolean => typeof v === 'string' && /^[0-9a-f]{64}$/.test(v);
     const rev = (v: unknown): boolean => v === undefined || (Number.isSafeInteger(v) && (v as number) >= 0);
@@ -287,6 +304,7 @@ export function recordMetaIssues(record: object, where: string): Issue[] {
     const fitShaped =
       fit === undefined ||
       (isObject(fit) &&
+        (fit['profile'] === undefined || fit['profile'] === 'cad') &&
         isText(fit['design']) &&
         typeof fit['target'] === 'string' &&
         /^(breakout|end|shell):\S+$/.test(fit['target']) &&

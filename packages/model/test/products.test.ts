@@ -67,6 +67,22 @@ describe('product checks', () => {
     );
   });
 
+  it('identifies assembly variants by item type and id, even when labels overlap', () => {
+    const base = { label: 'Same label', design: '', assembly: 'dc-led-lead', lengthMm: 300 };
+    const family = { ...leads, variants: [
+      { ...base, id: 'first' }, { ...base, id: 'other', assembly: 'second' },
+      { id: 'design', label: base.label, design: base.assembly, lengthMm: 300 },
+      { ...base, id: 'longer', lengthMm: 450 }, { ...base, id: 'red', options: { colour: 'red' } },
+      { ...base, id: 'copy', label: 'Different label' },
+    ] };
+    const issues = productIssues([family, { ...ys, variants: [{ ...base, id: 'shared' }] }],
+      { designs, assemblies: new Set([base.assembly, 'second']) });
+    expect(issues.map(i => [i.code, i.severity, i.where])).toEqual([
+      ['product-variants-ambiguous', 'warning', 'products/dc-leads/variants/copy'],
+      ['product-assembly-shared', 'warning', 'products/y-leads/variants/shared'],
+    ]);
+  });
+
   it('reads a family pattern', () => {
     expect(isVariantNumber('CBL-00090-XX', 'CBL-00090-07')).toBe(true);
     expect(isVariantNumber('CBL-00090-XX', 'CBL-00091-07')).toBe(false);

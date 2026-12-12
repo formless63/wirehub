@@ -15,7 +15,8 @@
 import { deriveBom } from '@wirehub/docs';
 import type { CableDesign, Db, PartRoute } from '@wirehub/model';
 
-import { defaultDimension, freeOf, itemKey, roundQty, type Allowance, type Dimension, type ItemKind, type ItemRef, type Lot, type Reservation } from './types.ts';
+import { cutLengths, planCuts } from './cuts.ts';
+import { defaultDimension, itemKey, roundQty, type Allowance, type Dimension, type ItemKind, type ItemRef, type Lot, type Reservation } from './types.ts';
 
 export interface RouteHint {
   route: PartRoute;
@@ -23,6 +24,7 @@ export interface RouteHint {
   assumed: boolean;
   maker?: string;
   supplier?: string;
+  supplierRef?: string;
 }
 
 export interface NeedLine {
@@ -66,7 +68,7 @@ const KIND_BY_CATEGORY: Readonly<Record<string, ItemKind>> = {
   subassembly: 'designs',
 };
 
-type Sourced = { route?: PartRoute; maker?: string; suppliers?: readonly { supplier: string }[] };
+type Sourced = { route?: PartRoute; maker?: string; suppliers?: readonly { supplier: string; number?: string }[] };
 
 function recordOf(db: Db, kind: ItemKind, id: string): Sourced | undefined {
   switch (kind) {
@@ -99,7 +101,8 @@ function kindOf(db: Db, category: string, ref: string): ItemKind {
 export function routeHint(db: Db, item: ItemRef): RouteHint {
   const record = recordOf(db, item.kind, item.id);
   const supplier = record?.suppliers?.[0]?.supplier;
-  const extra = { ...(record?.maker === undefined ? {} : { maker: record.maker }), ...(supplier === undefined ? {} : { supplier }) };
+  const supplierRef = record?.suppliers?.[0]?.number;
+  const extra = { ...(record?.maker === undefined ? {} : { maker: record.maker }), ...(supplier === undefined ? {} : { supplier }), ...(supplierRef === undefined ? {} : { supplierRef }) };
   if (record?.route !== undefined) return { route: record.route, assumed: false, ...extra };
   // a design is built here; so is a shell whose enclosure the hub generates (it is printed, not bought)
   const made = item.kind === 'designs' || (item.kind === 'mechanicals' && (record as { enclosure?: unknown } | undefined)?.enclosure !== undefined);
@@ -146,7 +149,9 @@ export function deriveRequirement(design: CableDesign, db: Db, buildQty: number,
   const lines = [...byItem.values()].map((need): NeedLine => {
     const perUnit = need.dim === 'length' ? (need.pieces ?? []).reduce((sum, mm) => sum + mm + allowance.perCutMm, 0) : need.perUnit;
     // the scrap percentage is for stock that is cut or weighed out; counted parts are counted
-    const needed = need.dim === 'count' ? Math.ceil(roundQty(perUnit * buildQty)) : roundQty(perUnit * buildQty * growth);
+    const needed = need.pieces !== undefined
+      ? roundQty(cutLengths(need.pieces, allowance).reduce((sum, mm) => sum + mm, 0) * buildQty)
+      : need.dim === 'count' ? Math.ceil(roundQty(perUnit * buildQty)) : roundQty(perUnit * buildQty * growth);
     // an open length still has a floor: what the runs with a length take
     if (need.unknown !== undefined) return needed > 0 ? { ...need, neededAtLeast: needed } : need;
     return { ...need, needed };
@@ -160,6 +165,9 @@ export function deriveRequirement(design: CableDesign, db: Db, buildQty: number,
  * ------------------------------------------------------------------ */
 
 export interface ShortageLine extends NeedLine {
+  /** What a new reservation can hold, apart from other builds' existing commitments. */
+  feasible?: number;
+  cutPlan?: ReturnType<typeof planCuts>;
   onHand: number;
   /** held by every open reservation */
   reserved: number;
@@ -182,8 +190,7 @@ export interface ShortageLine extends NeedLine {
 }
 
 /**
- * Needed against on hand, held and free. What this design's open builds already hold or took counts
- * for it; free stock counts next. A length need also checks that each cut fits in one lot's free part.
+ * Preview a new build against free stock. Other builds' holds and issues are context only.
  */
 export function shortage(requirement: BuildRequirement, lotsByItem: ReadonlyMap<string, Lot[]>, open: readonly Reservation[]): ShortageLine[] {
   const heldHere = new Map<string, number>();
@@ -192,8 +199,7 @@ export function shortage(requirement: BuildRequirement, lotsByItem: ReadonlyMap<
   for (const r of open) {
     if (r.design !== requirement.design || r.status !== 'open') continue;
     for (const line of r.lines) {
-      // what the open build already took counts toward it; a returned cut-off does not undo the cut
-      bump(usedHere, itemKey(line.item), line.allocations.reduce((sum, a) => sum + a.consumed, 0));
+      bump(usedHere, itemKey(line.item), line.allocations.reduce((sum, a) => sum + a.consumed - a.returned, 0));
       if (line.released !== true) bump(heldHere, itemKey(line.item), line.allocations.reduce((sum, a) => sum + (a.qty - a.consumed), 0));
     }
   }
@@ -208,14 +214,18 @@ export function shortage(requirement: BuildRequirement, lotsByItem: ReadonlyMap<
     const out: ShortageLine = { ...need, onHand, reserved, reservedHere, consumedHere, free };
     const otherDim = all.length - lots.length;
     if (otherDim > 0) out.otherDim = otherDim;
-    if (need.needed !== undefined) out.short = Math.max(0, roundQty(need.needed - reservedHere - consumedHere - free));
-    else if (need.neededAtLeast !== undefined) out.shortAtLeast = Math.max(0, roundQty(need.neededAtLeast - reservedHere - consumedHere - free));
-    if (otherDim > 0 && (out.short ?? 0) > 0) out.shortAtMost = true;
-    if (need.dim === 'length' && need.pieces !== undefined && reservedHere === 0 && consumedHere === 0) {
-      const cut = Math.max(...need.pieces) + requirement.allowance.perCutMm;
-      const best = Math.max(0, ...lots.map(freeOf));
-      if (lots.length > 0 && best < cut && free >= cut) out.noFit = cut;
+    let missing = Math.max(0, roundQty((need.needed ?? need.neededAtLeast ?? 0) - free));
+    if (need.dim === 'length' && need.pieces !== undefined) {
+      const ordered = lots.sort((a, b) => a.receivedAt.localeCompare(b.receivedAt) || a.id.localeCompare(b.id));
+      out.cutPlan = planCuts(cutLengths(need.pieces, requirement.allowance), requirement.buildQty, ordered);
+      missing = out.cutPlan.missing;
+      for (const cut of out.cutPlan.cuts) if (cut.lot === undefined) out.noFit = Math.max(cut.qty, out.noFit ?? 0);
     }
+    if (need.needed !== undefined) out.short = missing;
+    else if (need.neededAtLeast !== undefined) out.shortAtLeast = missing;
+    if (otherDim > 0 && (out.short ?? 0) > 0) out.shortAtMost = true;
+    out.feasible = need.needed === undefined ? 0 : out.cutPlan?.feasible ??
+      (need.needed > 0 ? Math.min(requirement.buildQty, Math.floor(free * requirement.buildQty / need.needed)) : requirement.buildQty);
     return out;
   });
 }

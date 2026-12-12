@@ -41,6 +41,8 @@ import {
 } from 'react';
 
 import { classes } from '../context.ts';
+import { useIntegrationDetails } from '../integration-details.ts';
+import { sourceLabel } from './source-label.ts';
 import type { AssetsAdapter, SharedAsset } from '../assets.ts';
 import {
   isGerberBoard,
@@ -633,6 +635,7 @@ function GuideOverlay(props: {
   editable: boolean;
   onChange: (index: number, guide: EntryGuide) => void;
 }): JSX.Element {
+  const details = useIntegrationDetails();
   const { meta, side, guides, width, pxPerUnit, editable, onChange } = props;
   const drag = useRef<{ index: number; handle: GuideHandle } | undefined>(undefined);
   // anchor frame → this face's own picture (the bottom is mirrored about x)
@@ -692,7 +695,7 @@ function GuideOverlay(props: {
               );
             })}
             <line className="cs-guide-line" x1={from.x} y1={from.y} x2={to.x} y2={to.y}>
-              <title>{`Entry guide · ${guide.pads.join(' ')} — ${guide.src}`}</title>
+              <title>{`Entry guide · ${guide.pads.join(' ')} — ${sourceLabel(guide.src, details)}`}</title>
             </line>
             {editable ? (
               <>

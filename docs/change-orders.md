@@ -44,6 +44,23 @@ versions built with it, working copies that place it — and its stock: lots on 
 built of it. A **disposition** says what happens to that stock: *use as is*, *rework*, *scrap*,
 or *no stock affected*. `GET /api/changes/:number/impact` answers the same.
 
+### Check the proposed build
+
+Under **Items**, use the links for each design.
+
+- **Compare** shows the previous and proposed saved versions when both are selected.
+  Check changed parts, cut lengths, connections, meter checks, limits and drawing details.
+  Nested parts and tests appear when both versions resolve every placement to a released
+  revision with frozen definitions. Otherwise the comparison flags its limited scope.
+- Open the proposed revision and select **Inputs** to check changed records, missing
+  lengths, conflicting meter evidence and unavailable outputs. These notes help you
+  review the build without adding another approval step.
+- **Affected units** opens the test queue for the previous revision. Without a previous
+  revision it shows units across the design. Use the results to decide what needs retesting.
+- **Package** downloads the proposed revision's ZIP. After release it returns the issued
+  files when archived. **Regenerated sheets** opens individual build instructions,
+  cuts, tests and labels using the current renderer.
+
 ### Release
 
 **Release N revisions** runs each revision's own release step (the same checks as Release on its
@@ -53,7 +70,16 @@ saved with are listed and need *Release anyway*, as on a version. A to-revision 
 changed since the order was submitted is refused (withdraw and submit again). Each release records
 the order (`release.changeOrder`) and the comment `CO-00001: <title>`; the history shows one entry,
 `Release CO-00001: <title>`. With release approvals on, an approved order stands for each
-revision's own approval.
+revision's own approval. The printed release stamp names the order. A direct release still
+counts after approvals are turned on.
+
+Release checks the order version and each affected revision. If withdrawal wins the race,
+release returns a conflict and the revisions stay unchanged. PostgreSQL commits the order,
+its event and the revisions together. The single-writer file backend prepares replacements
+before recording the commit in `.changes/release.pending`. On restart or the next request,
+it verifies each file by hash and finishes any outstanding renames before allowing edits.
+Keep the journal and staged files together if recovering an interrupted write. A missing
+or altered file stops recovery so an operator can restore the matching backup.
 
 Releasing a revision makes the earlier released ones **superseded** (as any release does). The
 record's Changes section says *Rev 2 superseded by CO-00002*; superseded revisions stay readable.

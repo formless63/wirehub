@@ -1,8 +1,8 @@
 # Workshop inventory
 
 What a workshop has on its shelves, where, and what a build of a design takes from it. Inventory
-is optional: nothing in design work waits for it, and costs are never required. It is not an ERP:
-no purchasing, invoicing or accounting.
+is optional: nothing in design work waits for it, and costs are never required. Purchasing is a read-only plan.
+WireHub sends no orders and handles no invoicing or accounting.
 
 ## Records
 
@@ -44,27 +44,67 @@ no length yet (on hover) and still shows a floor, `≥ 1.2 m`, from the runs tha
 is then `≥` too. A shortage is `≤` when lots counted another way might cover part of it.
 
 The shortage view answers, per item: needed, free (on hand and not held), held by this design's
-open builds, already used by them, and short. Lots counted another way (a reel weighed instead of
+open builds, already issued to them, and short. A new reservation can draw only from free stock.
+**Units feasible** shows how many complete units fit this plan. Open a stock's cut list to see
+the unit and piece number, source reel, issued length, unfilled cuts and expected remnants. Lots counted another way (a reel weighed instead of
 measured) are shown, never added in. A short item carries a make/buy hint from its record's
 route; without a route, a design is assumed made and a part bought, and the hint says so.
 
-A build is made to a saved revision: the Build strip's **Rev** picks it (the latest save by
-default, or the working copy), the shortages are worked out from that revision, and **Reserve**
-pins the reservation to it (`rev`), so its finished units are tested against it.
+Choose **Build** to open the planner or **Plan 10** to preview ten units. The planner starts
+on the latest save. The current release appears separately. From a locked save, **Plan build**
+opens that revision directly. Escape returns to the drawing. A link to a preview can include
+`?view=build&planQty=10&planRev=2` or use `planRev=working` for the stored draft. Save local
+draft changes before reserving against them.
+
+From **Lineup**, plan the selected SKU. The planner shows the catalog length and trunk
+length separately. When the drawing lists lengths, one row must match the SKU suffix
+(a single unsuffixed row also works). Its `mm` sets the first segment on a copy, leaving
+all other runs unchanged. A saved plan uses its own frozen drawing. Multi-segment builds
+require that table. A one-segment cable without a table uses the catalog length directly.
+The continuous cut, including runs at both ends, must match the catalog length and the
+drawing's overall length when present. A mismatch or ambiguous row blocks planning.
+Check the drawing and SKU before retrying. Option values identify the variant and never
+scale runs or substitute components.
+
+The preview link adds `planProduct` and `planVariant` together. The build API takes
+`product` and `variant` IDs, never a length override. Send both IDs and the returned
+`previewHash` to reserve. The reservation and batch keep the selected SKU, lengths and
+options. A changed variant requires a new plan before repeating. Finish variant units
+from their reservation. External batch receipt and shelving under the base design are
+unavailable for variants. QA groups use the recorded variant and revision. A changed
+or missing variant puts prior results in review. Linked test and build documents show
+the base design. Verify the recorded variant dimensions separately at the bench.
+
+**Parts** shows requirements and free stock. **Source** groups shortages by supplier before
+you reserve anything. **Reservations** includes holds on other revisions of the same design.
+Check the revision on the hold before issuing material. **Made & tests** shows recent batches
+and units. **Test queue** opens the selected design and, for a saved build, that revision.
+
+Pick **Repeat** for a saved batch in the last 20 to reuse its exact revision and good quantity.
+You can adjust the new quantity and allowances. A draft batch has no frozen revision to repeat.
+A save edited after the original reservation or external receipt cannot be repeated. Pick a
+**Prototype** from an unreleased save or choose the working draft explicitly. A draft build stays
+unpinned even if the working copy matches a save. Only **Reserve** or **Reserve partial** holds stock.
 
 Reserving holds counted and weighed stock oldest-first. Length is held cut by cut, each cut from
-one lot (best fit), so a reservation never promises a cut that would span two reels. What cannot
-be held stays short on the reservation. Consuming takes stock out per finished unit (counted parts
-whole) or per named lot; a cut-off goes back onto its reel with **Return**; **Release** frees what
-is still held. A reservation with nothing left held closes once every unit is recorded; until then
+one lot. Through consecutive breakouts the longest continuous branch counts toward the trunk cut.
+An unknown continuation leaves the cut unresolved. The planner tries best fit, longest cut first.
+If cuts remain unfilled, it also tries fitting a whole unit at a time and prefers the plan with
+more complete units, then less missing length. A different manual arrangement may fit more.
+**Reserve partial** keeps uncovered cuts visible. **Issue for 1** takes the next held pieces.
+**Return** puts a cut-off back onto its reel. **Release** frees what is still held. A reservation with nothing left held closes once every unit is recorded; until then
 it stays open, so **Finish units** can still record them. **Release** of everything closes it at once. After the last unit is finished,
 **Return leftover…** remains available on the completed batch in the design's Build panel and
 **Inventory → Made**; it returns material to the original named lot.
 
-**Finish units** records part of a build (3 of 10 today) or the rest. Each good or failed unit
-takes its share of what the reservation holds; a failed unit on top of the plan takes its share
-from the same lots' free stock as far as there is any (the record is never refused for it). The
-batch keeps serials, code, time and note, and with *put in stock* the good units are received as a
+**Finish units** records part of a build (3 of 10 today) or the rest. Each unit takes its own
+cuts from the assigned reels. Material issued in advance counts once. Returns reduce outstanding
+issues, and any cut left short requires a reason. A leftover returned after finishing the batch
+leaves its completed cuts intact. Older reservations have only lot totals, so the hub cannot
+reconstruct their original cut assignments. Failed attempts draw from free stock, preserving
+future units' holds. When material is missing or a cut length is unknown, enter **Other material
+source or exception** to record the actual work. The reservation and batch note retain the
+reason and unreconciled quantities. The batch keeps serials, code, time and note, and with *put in stock* the good units are received as a
 counted lot of the design, coded with the batch. Once every unit is done, whatever is still held is
 let go and the reservation closes; until then it stays open even if its holds ran out.
 
@@ -82,7 +122,7 @@ day. Every part but the supplier is optional, and an offer is never changed: a n
 newer offer, and the newest one per supplier (on or before today) is the current one.
 
 When anything is priced, the build view adds a **Stock cost** column and a footer with two figures.
-**Stock cost**: what comes from stock is priced at its lots' own unit costs, oldest received first;
+**Stock cost**: what comes from stock is priced at its lots' own unit costs, using the planned reels for wire and oldest free lots for counted parts;
 what must be bought, at the planning price. **Planning cost**: the BOM's own roll-up at the build
 quantity, the figure the BOM and the product lineup show. The planning price is one resolution order
 (`docs/interop.md`, "Costing"): the newest dated offer on or before today, in whole packs when it
@@ -92,8 +132,7 @@ currency. A module's cost conversion (`fx-rates`: the design's saved reference r
 converted figure on hover. An open need is priced on its floor (`≥`).
 
 For each wire whose cuts are known, the build also projects where the length goes (hover the
-*Needed* cell): the cuts, the per-cut allowance and scrap, the cuts placed on free reels (best fit,
-longest first, never spanning two reels), the **drops** left on those reels shorter than any cut,
+*Needed* cell): the cuts, the per-cut allowance and scrap, the cuts placed on free reels (the same plan as the reservation), the **drops** left on those reels shorter than any cut,
 and what must be bought, as packs when a current offer names a pack size. The footer sums the wire
 waste. None of it gates a reservation or a build.
 
@@ -109,6 +148,26 @@ optionally a location for the good parts. Nothing is sent to a printer; it recor
 spool or bottle that is not in the library yet and receives its first lot in the same action (and a
 "Workshop" location when the hub has none).
 
+## Purchasing
+
+**Inventory → Purchasing** shows demand from open reservations. Click a build to view its
+reservation, including any material exceptions. Filter by part, supplier, build or reservation ID.
+The plan groups by item and dimension, with the newest applicable supplier offer (including unpriced
+offers) or the catalog's first supplier. Pack counts are estimates based on whole cuts. Check reel
+lengths, missing suppliers and unknown quantities separately. Made parts appear in their own group.
+Released lines and completed quantities leave demand. Exceptions from completed work stay visible
+as history and never add to a purchase.
+
+Use **Copy supplier** for one supplier or **Copy for spreadsheet** for the visible purchase
+lines. Paste into a spreadsheet to review quantities in base units, supplier references, pack
+sizes and counts, longest cuts and originating builds. Keep the status and check columns with
+the quantities. The copy includes flagged reel lengths and missing suppliers. It excludes
+exceptions, uncertain quantities, work made in house and unreserved material now in stock.
+
+Free stock received since the holds is counted once across all builds. The preview fits the longest
+cuts first, then uses shorter remnants where possible. Remaining stock can require a new reservation
+to be held. Viewing the plan changes no stock, holds or orders.
+
 ## Units and test results
 
 Each good unit of a design batch is a **built unit**, named by its serial (or by its batch code and
@@ -117,9 +176,22 @@ panel and the inventory's **Units** tab list them. A unit may carry test results
 bench, pass or fail, an optional note — recorded with **Result…**. Nothing asks for one, and a
 re-test is a new record; a result is never changed.
 
-A result keeps a fingerprint of what it covered at the design state the unit was built to (the
-batch's revision; for a unit built from the working copy, the working copy when the result is
-recorded). Continuity covers the derived continuity spec as a meter sees it — nets by their ports,
+In **Inventory → Units**, scan a unit ID or unique serial and press Enter to open it, even
+outside the loaded page. Select **Continuity** or **Bench** for the operator queue. Pick a
+design and save from **Plan group** to work through units sharing a plan. Use **Open next**
+and **Next unit** to move through matches. Queue totals cover the full selection. The text
+filter searches loaded rows. Test plans are optional and there is no fixture assignment.
+
+**Pending** means no result of this kind. **Review** combines the latest failures, stale
+passes and passes whose coverage could not be verified. A failure stays failed even if the
+plan changes. A newer result replaces its queue status while the older result stays in history.
+
+**Result** starts on the batch's saved revision or the current working copy for a draft.
+To retest an older build against the latest save, explicitly choose **Test to Save** and
+open its test plan or build sheet. Select the measured outcome. If the latest save or plan
+has changed, reopen the dialog and check the plan again. The batch keeps its original revision.
+
+A result keeps a fingerprint of the plan used. Continuity covers the derived continuity spec as a meter sees it — nets by their ports,
 paths and whether DC reads through, isolation pairs, deliberate opens, pigtail landings — so a
 renamed label does not touch it and a moved wire does. Bench covers the whole design. On read it is
 compared with the design's latest saved version: unchanged, the result applies (`current`, or
@@ -162,7 +234,7 @@ its status to Retired instead.
 The inventory has its own storage seam (`apps/studio/server/inventory/store.ts`): the file backend
 keeps it under the data directory (`.inventory/state.json`, the append-only `ledger.jsonl` and `offers.json`,
 never part of the catalog or its git export); the database backend keeps it in its own tables
-(migrations `0028_inventory.sql`, `0032_inventory_batches.sql`, `0033_inventory_volume.sql`, `0034_unit_tests.sql`, `0035_inventory_offers.sql`, `0036_inventory_serials_rename.sql` and `0037_inventory_rename_offers.sql`, row-level security per
+(migrations `0028_inventory.sql`, `0032_inventory_batches.sql`, `0033_inventory_volume.sql`, `0034_unit_tests.sql`, `0035_inventory_offers.sql`, `0036_inventory_serials_rename.sql`, `0037_inventory_rename_offers.sql` and `0045_unit_index.sql`, row-level security per
 organisation; the app may only insert into the ledger, the batches, their serials and the unit test results, which change only
 when a design is renamed, through `studio.inv_rename_design`). Unit test results are
 `.inventory/unit-tests.jsonl` on files. It is not catalog data:
@@ -170,6 +242,12 @@ no change set, history entry or catalog export carries it. Back it up with the d
 the database.
 
 ## API
+
+`GET /api/inventory/purchasing` returns grouped `lines` with reservation `origins` and design `labels`.
+A build preview includes `sources` for unreserved shortages and `previewHash`. If the offer
+store cannot be read, `offersUnavailable` is true and catalog hints remain available. Send it to `POST /reservations` to reject changed inputs.
+`repeatBatch` also requires the preview hash and the matching saved `rev`. Use `draft: true` without
+a revision to keep a prototype unpinned.
 
 `/api/inventory` (locations, lots, open reservations), `POST /api/inventory/locations`,
 `PATCH|DELETE /api/inventory/locations/:id`, `POST /api/inventory/receive`,
@@ -182,7 +260,15 @@ the database.
 `GET|POST /api/inventory/batches` (`?item=kind:id`, `?reservation=`),
 `GET|POST /api/inventory/offers` (`?item=kind:id`), `DELETE /api/inventory/offers/:id`.
 `GET /api/units?design=` (built units, latest result per kind with `applies`), `GET /api/units/:unit`,
-`POST /api/units/:unit/tests` (`{ kind: continuity|bench, result: pass|fail, note? }`).
+`POST /api/units/:unit/tests` (`{ kind: continuity|bench, result: pass|fail, note?, target? }`).
+
+`GET /api/units?design=&rev=&plan=continuity&queue=review&limit=500&offset=0` accepts a saved
+revision number or `draft`, a plan of `continuity` or `bench`, and a queue of `pending` (default
+with a plan), `review`, `failed`, `stale`, `unknown`, `passed` or `all`. Omit design and revision
+for every build. `GET /api/units?scan=` resolves one exact unit ID or unique serial.
+`GET /api/units/:unit?plan=continuity` returns the latest save number and available coverage.
+For a retest send its `target` fields `{ rev, sha }` to the result endpoint. Stale targets return
+409 without recording a result. Omit the target for the usual as-built check.
 
 A build answers `sourcing` beside its lines: per line `cost` (`parts` from stock, an offer or the
 catalog, `amount` and `currency` when whole, `atLeast`, `reason`) and, for cut stock, `waste`
@@ -197,7 +283,12 @@ A build also answers `massEstimate: { g, bound, missing }`, one unit's derived m
 `unitMassG`: a design build weighed at the batch's revision (else the working copy), a printed part by its
 record's `mass`. `measured` is never changed, and neither figure goes into an export.
 
-`complete` takes `{ units, failed?, serials?, batchCode?, measured?: { durationS?, unitMassG? },
+A build preview returns `feasible` and a `cutPlan` for each wire with known pieces. Each
+reservation line carries its planned `cuts` with `id`, one-based `unit`, quantity `qty`, optional
+`lot`, `issued`, optional pre-completion `returned` and the `batch` once recorded. A cut id is local
+to that reservation line. `partial: false` rejects a shortage before any holds are committed.
+
+`complete` takes `{ units, failed?, materialException?, serials?, batchCode?, measured?: { durationS?, unitMassG? },
 into?, note? }` with the reservation's `If-Match`; `POST /batches` takes the same plus `item`,
 `variant?`, `rev?` (a design's saved revision) and `consume: [{ lot, qty, unit }]`.
 `POST /reservations` takes `{ design, qty?, rev?, label?, prefer?, partial?, explode?, perCutMm?, pct? }`

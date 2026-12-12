@@ -144,8 +144,8 @@ async function executeLeased(
     return store.get(id);
   }
   try {
-    const outcome: JobOutcome = await handler({ job, step: (text) => store.step(id, text), cancelled: async () => (await store.get(id))?.status === 'cancelled' });
-    await store.finish(id, outcome);
+    const outcome: JobOutcome = await handler({ job, step: (text) => store.step(id, text), cancelled: async () => !(await store.active(id)) });
+    if (!(await store.finish(id, outcome))) return store.get(id);
     if (outcome.quiet === true && job.request['reason'] === 'schedule' && store.discard !== undefined) {
       // a scheduled run that had nothing to do leaves no row (every five minutes would crowd the Jobs list)
       await store.discard(id);
@@ -154,7 +154,7 @@ async function executeLeased(
     log(`[jobs] ${job.kind} ${id} done in ${Date.now() - started} ms`);
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
-    await store.fail(id, message);
+    if (!(await store.fail(id, message))) return store.get(id);
     log(`[jobs] ${job.kind} ${id} failed after ${Date.now() - started} ms: ${message}`);
   }
   const finished = await store.get(id);
@@ -215,25 +215,31 @@ export function memoryJobStore(options: { keep?: number; now?: () => Date } = {}
       job.startedAt = now();
       return clone(job);
     },
+    async active(id) {
+      return jobs.get(id)?.status === 'running';
+    },
     async step(id, text) {
+      if (jobs.get(id)?.status !== 'running') return;
       patch(id, (j) => j.steps.push({ at: now(), text }));
     },
     async finish(id, outcome) {
-      if (jobs.get(id)?.status === 'cancelled') return;
+      if (jobs.get(id)?.status !== 'running') return false;
       patch(id, (j) => {
         j.status = 'done';
         j.result = clone(outcome.result);
         j.finishedAt = now();
       });
       if (outcome.files !== undefined) plans.set(id, clone(outcome.files));
+      return true;
     },
     async fail(id, error) {
-      if (jobs.get(id)?.status === 'cancelled') return;
+      if (jobs.get(id)?.status !== 'running') return false;
       patch(id, (j) => {
         j.status = 'failed';
         j.error = error;
         j.finishedAt = now();
       });
+      return true;
     },
     async files(id) {
       return clone(plans.get(id) ?? []);
@@ -252,6 +258,7 @@ export function memoryJobStore(options: { keep?: number; now?: () => Date } = {}
       return clone(job);
     },
     async discard(id) {
+      if (jobs.get(id)?.status !== 'done') return;
       jobs.delete(id);
       plans.delete(id);
     },

@@ -21,7 +21,7 @@ import { throttled, type Notifier } from '../notify.ts';
 import { JOB_KINDS, type JobHandlers, type JobKind, type JobOutcome, type JobRequester, type JobRun, type JobRunner, type JobStatus, type JobStore, type PlanFile, type SqlExecutor, type WorkerBeat } from '../jobs/types.ts';
 import { moduleJobHandlers } from '../jobs/module-queues.ts';
 import { toolStageHandlers } from '../jobs/tool-stages.ts';
-import { inOrg, type Db } from './db.ts';
+import { inOrg, type Db, type Tx } from './db.ts';
 import { watchAudit } from './audit-watch.ts';
 import { runBackupJob, runBlobGcJob } from './gc.ts';
 import { putDerivedModel } from './model-cache.ts';
@@ -34,6 +34,11 @@ export const BOSS_SCHEMA = 'pgboss';
 
 /** A running job's lease: renewed every 30 s (`LEASE_RENEW_MS`) by the process running it; 2 min without a renewal is a dead process. */
 export const JOB_LEASE_SECONDS = 120;
+
+// A retry gets a fresh id. Even before reconciliation an expired attempt cannot revive itself.
+// Use the database clock, including for legacy rows created before explicit leases.
+const leaseEnd = sql`coalesce(lease_until, started_at + make_interval(secs => ${JOB_LEASE_SECONDS}))`;
+const activeAttempt = sql`status = 'running' AND ${leaseEnd} > clock_timestamp()`;
 
 /** pg-boss queue names allow no colon: a module's `<module>:<queue>` kind is the queue `<module>.<queue>`. */
 export const bossQueueName = (kind: string): string => kind.replace(':', '.');
@@ -76,6 +81,12 @@ function toRun(row: JobRow): JobRun {
 
 /** `job_run` / `job_file` as the job store (org-scoped through RLS). */
 export function pgJobStore(db: Db, orgId: string): JobStore {
+  // A row lock can outlast the lease. Take it before testing the deadline in the mutation.
+  const withAttempt = <T>(id: string, write: (tx: Tx) => Promise<T>): Promise<T> =>
+    inOrg(db, orgId, async (tx) => {
+      await sql`SELECT id FROM studio.job_run WHERE id = ${id}::uuid FOR UPDATE`.execute(tx);
+      return write(tx);
+    });
   const one = async (id: string): Promise<JobRun | undefined> =>
     inOrg(db, orgId, async (tx) => {
       const row = (await sql<JobRow>`SELECT ${COLUMNS} FROM studio.job_run j WHERE j.id = ${id}::uuid`.execute(tx)).rows[0];
@@ -101,8 +112,8 @@ export function pgJobStore(db: Db, orgId: string): JobStore {
       });
     },
     async renew(id) {
-      await inOrg(db, orgId, async (tx) => {
-        await sql`UPDATE studio.job_run SET lease_until = now() + make_interval(secs => ${JOB_LEASE_SECONDS}) WHERE id = ${id}::uuid AND status = 'running'`.execute(tx);
+      await withAttempt(id, async (tx) => {
+        await sql`UPDATE studio.job_run SET lease_until = clock_timestamp() + make_interval(secs => ${JOB_LEASE_SECONDS}) WHERE id = ${id}::uuid AND ${activeAttempt}`.execute(tx);
       });
     },
     async reconcile() {
@@ -113,7 +124,7 @@ export function pgJobStore(db: Db, orgId: string): JobStore {
             UPDATE studio.job_run AS j SET status = 'interrupted', finished_at = now(),
                    error = 'Interrupted: the process running this job stopped (a crash or a restart) before it finished.'
              WHERE j.status = 'running'
-               AND coalesce(j.lease_until, j.started_at + make_interval(secs => ${JOB_LEASE_SECONDS})) < now()
+               AND ${leaseEnd} <= clock_timestamp()
             RETURNING ${COLUMNS}`.execute(tx)
         ).rows;
         return rows.map(toRun);
@@ -141,21 +152,26 @@ export function pgJobStore(db: Db, orgId: string): JobStore {
         return row === undefined ? undefined : toRun(row);
       });
     },
+    async active(id) {
+      return inOrg(db, orgId, async (tx) =>
+        (await sql`SELECT 1 FROM studio.job_run WHERE id = ${id}::uuid AND ${activeAttempt}`.execute(tx)).rows.length > 0);
+    },
     async step(id, text) {
-      await inOrg(db, orgId, async (tx) => {
-        await sql`UPDATE studio.job_run SET steps = steps || jsonb_build_array(jsonb_build_object('at', now(), 'text', ${text}::text)) WHERE id = ${id}::uuid`.execute(tx);
+      await withAttempt(id, async (tx) => {
+        await sql`UPDATE studio.job_run SET steps = steps || jsonb_build_array(jsonb_build_object('at', now(), 'text', ${text}::text)) WHERE id = ${id}::uuid AND ${activeAttempt}`.execute(tx);
       });
     },
     async finish(id, outcome: JobOutcome) {
-      await inOrg(db, orgId, async (tx) => {
+      return withAttempt(id, async (tx) => {
         // a job cancelled while it ran stays cancelled, and keeps no plan
-        const done = await sql`UPDATE studio.job_run SET status = 'done', result = ${JSON.stringify(outcome.result)}::jsonb, finished_at = now() WHERE id = ${id}::uuid AND status <> 'cancelled'`.execute(tx);
-        if (Number(done.numAffectedRows ?? 0) === 0) return;
+        const done = await sql`UPDATE studio.job_run SET status = 'done', result = ${JSON.stringify(outcome.result)}::jsonb, finished_at = now() WHERE id = ${id}::uuid AND ${activeAttempt}`.execute(tx);
+        if (Number(done.numAffectedRows ?? 0) === 0) return false;
         for (const f of outcome.files ?? []) {
           await sql`
             INSERT INTO studio.job_file (job_id, path, status, before_etag, content, sha256)
             VALUES (${id}::uuid, ${f.path}, ${f.status}, ${f.beforeEtag ?? null}, ${f.content ?? null}, ${f.sha256 ?? null})`.execute(tx);
         }
+        return true;
       });
     },
     async discard(id) {
@@ -164,8 +180,9 @@ export function pgJobStore(db: Db, orgId: string): JobStore {
       });
     },
     async fail(id, error) {
-      await inOrg(db, orgId, async (tx) => {
-        await sql`UPDATE studio.job_run SET status = 'failed', error = ${error.slice(0, 4000)}, finished_at = now() WHERE id = ${id}::uuid AND status <> 'cancelled'`.execute(tx);
+      return withAttempt(id, async (tx) => {
+        const failed = await sql`UPDATE studio.job_run SET status = 'failed', error = ${error.slice(0, 4000)}, finished_at = now() WHERE id = ${id}::uuid AND ${activeAttempt}`.execute(tx);
+        return Number(failed.numAffectedRows ?? 0) > 0;
       });
     },
     async files(id) {

@@ -50,7 +50,7 @@ export const OPERATIONS = [
   { slug: 'workshop', file: 'workshop.md' },
   { slug: 'getting-data-in-and-out', file: 'getting-data-in-and-out.md' },
   { slug: 'administration', file: 'administration.md' },
-  { slug: 'integrations-and-agents', file: 'integrations-and-agents.md' },
+  { slug: 'integrations', file: 'integrations-and-agents.md' },
 ];
 
 /** The reference pages, generated from the repository's documents. */
@@ -349,7 +349,7 @@ export function buildDocsSite({ repoRoot = root, shell }) {
 
   // overview
   const overviewCards = (p) => `<li><a href="${ref(p)}"><strong>${esc(p.title)}</strong>${p.summary ? `<span>${esc(p.summary)}</span>` : ''}</a></li>`;
-  const overview = `<h1>WireHub documentation</h1>
+  const overviewFor = (pages) => `<h1>WireHub documentation</h1>
 <p class="lede">How to run WireHub, make your first design and get a build sheet out of it. Then the reference: modules, exports, the resolver, products, revisions, part numbers, rules, webhooks and the catalog store.</p>
 <h2 id="guide">Start here<a class="anchor" href="#guide" aria-label="Link to this section">#</a></h2>
 <ol class="cards">${pages.filter((p) => p.kind === 'guide').map(overviewCards).join('')}</ol>
@@ -360,7 +360,8 @@ export function buildDocsSite({ repoRoot = root, shell }) {
 <h2 id="reference">Reference<a class="anchor" href="#reference" aria-label="Link to this section">#</a></h2>
 <ul class="cards compact">${pages.filter((p) => p.kind === 'reference').map(overviewCards).join('')}</ul>
 `;
-  articles.push({ path: '', title: 'WireHub documentation', html: overview });
+  const overview = overviewFor(pages);
+  articles.push({ path: '', title: 'WireHub documentation', html: overview, standardHtml: overviewFor(pages.filter((p) => p.slug !== 'mcp')) });
   files.push(['index.html', layout({ repoRoot, title: 'WireHub docs', description: 'Documentation for WireHub: install, first design, concepts and reference.', depth: 0, pages, current: undefined, bodyHtml: overview, headings: [], shell })]);
   search.push({ t: 'WireHub documentation', h: '', u: '', x: 'How to run WireHub, make your first design and get a build sheet out of it.' });
 
@@ -372,8 +373,16 @@ export function buildDocsSite({ repoRoot = root, shell }) {
     const lead = page.kind === 'reference' ? `<p class="source-note">Reference. Generated from <a href="${REPO}/blob/main/${page.source}" rel="noopener"><code>${page.source}</code></a>.</p>\n` : '';
     // the page's own H1 is kept as the page heading
     const withLead = html.replace(/(<\/h1>\n)/, `$1${lead}`);
-    articles.push({ path: ref(page), title: page.title, group: groupsOf(pages).find((g) => g.pages.includes(page)).label, html: withLead });
+    // In-app Help includes optional client setup. Render the ordinary article from the
+    // same Markdown, omitting only the dedicated sections, before generating any HTML.
+    const standard = body.split(/(?=^## )/m)
+      .filter((section) => !/^## Agents(?: through MCP \{#agents-through-mcp\})?$/m.test(section))
+      .join('');
+    const standardHtml = standard === body ? undefined : renderMarkdown({ markdown: standard, source: page.source, pages, depth, repoRoot, siteRelative: page.kind !== 'reference' }).html.replace(/(<\/h1>\n)/, `$1${lead}`);
+    articles.push({ standardHtml, path: ref(page), title: page.title, group: groupsOf(pages).find((g) => g.pages.includes(page)).label, html: withLead });
     files.push([`${pageDir(page)}index.html`, layout({ repoRoot, title: `${page.title} - WireHub docs`, description: page.summary || `${page.title}: WireHub reference.`, depth, pages, current: page, bodyHtml: withLead, headings, shell })]);
+    // Keep existing links and section bookmarks working on the public site.
+    if (page.slug === 'integrations') files.push(['integrations-and-agents/index.html', files.at(-1)[1]]);
     for (const s of sections) {
       const text = s.text.join(' ');
       search.push(entry(page, s, text));

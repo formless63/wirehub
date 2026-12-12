@@ -32,3 +32,13 @@ describe('drawing sheet on a board-landed design (synthetic de9-terminal-board, 
     expect(text).toMatch(/without their own shields/);
   });
 });
+
+it('counts each mounted backshell and jackscrew pair and respects per-instance material overrides', () => {
+  const design = loadDesign('de9-crossover');
+  expect(deriveDrawing(design, db).bom).toEqual(expect.arrayContaining([
+    expect.objectContaining({ material: 'SHL-00001', reference: 'M1, M3', qty: '2' }),
+    expect.objectContaining({ material: 'HW-00001', reference: 'M2, M4', qty: '2' }),
+  ]));
+  const split = deriveDrawing(design, db, { materials: { m1: 'other shell' } });
+  expect(split.bom.find((r) => r.material === 'other shell')).toMatchObject({ reference: 'M1', qty: '1' });
+});

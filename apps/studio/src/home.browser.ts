@@ -7,7 +7,7 @@
 import type { Outcome } from '@wirehub/editor-react';
 
 import type { HistoryEntry } from './history/types.ts';
-import type { Reservation } from './inventory.browser.ts';
+export { shortLines } from './inventory.browser.ts';
 import type { JobView } from './jobs.browser.ts';
 import { request } from './persistence.browser.ts';
 
@@ -20,11 +20,6 @@ export const homeKey = ['studio', 'home'] as const;
 export const fetchHome = (): Promise<Outcome<HomeView>> => request<HomeView>('/api/home');
 
 const WEEK = 7 * 24 * 3600_000;
-
-/** A reservation's lines that are not fully held: the build is short of stock. */
-export function shortLines(r: Pick<Reservation, 'lines'>): number {
-  return r.lines.filter((l) => l.allocations.reduce((s, a) => s + a.qty, 0) < l.needed - 1e-6).length;
-}
 
 /** Failed jobs of the last week, newest first; a failure a later run of the same request fixed is left out. */
 export function recentFailures(jobs: readonly JobView[], now: number): JobView[] {

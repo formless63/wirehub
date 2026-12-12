@@ -6,8 +6,10 @@
 
 import { describe, expect, it } from 'vitest';
 
-import { adjust, completeUnits, consume, createLocation, receive, release, reserve } from '../server/inventory/engine.ts';
-import type { BuildRequirement } from '../server/inventory/requirements.ts';
+import { adjust, completeUnits, consume, createLocation, giveBack, receive, release, reserve } from '../server/inventory/engine.ts';
+import { loadDb, loadDesign } from '@wirehub/catalog';
+import { splitSegmentAtBreakout } from '@wirehub/model';
+import { deriveRequirement, shortage, type BuildRequirement } from '../server/inventory/requirements.ts';
 import { memoryInventoryStore } from '../server/inventory/store.ts';
 import { InventoryError } from '../server/inventory/types.ts';
 
@@ -88,4 +90,160 @@ describe('inventory engine', () => {
       for (const lot of await tx.lots({ empty: true })) expect(lot.reserved).toBe(0);
     });
   });
+});
+
+async function reelBuild(pieces: number[], reels: number[], buildQty = 2) {
+  const store = memoryInventoryStore();
+  const build = requirement(buildQty);
+  build.allowance.perCutMm = 0;
+  const perUnit = pieces.reduce((a,b) => a+b, 0);
+  build.lines = [{ ...build.lines[0]!, pieces, perUnit, needed: buildQty * perUnit }];
+  await store.transact('tester', async tx => {
+    const location = (await createLocation(tx, { name: 'Cutting' })).id;
+    for (const qty of reels) await receive(tx, { item: wire, dim: 'length', qty, location });
+  });
+  const preview = async () => store.read(async tx => shortage(build, new Map([['wires:synthetic-2-core', await tx.lots({})]]), await tx.reservations({}))[0]!);
+  const hold = (partial = false) => store.transact('tester', tx => reserve(tx, build, { partial }));
+  const finish = (id: string, materialException?: string) => store.transact('tester', tx => completeUnits(tx, id, { units: 1, materialException }, undefined));
+  return { store, build, preview, hold, finish };
+}
+
+it('reports unfilled whole cuts and retains the reason instead of spending a short remnant', async () => {
+  const { store, preview, hold, finish } = await reelBuild([600], [1000, 200]);
+  const plan = await preview();
+  expect(plan).toMatchObject({ free: 1200, short: 600, noFit: 600, feasible: 1 });
+  await expect(hold()).rejects.toThrow('600 short');
+  const r = await hold(true);
+  expect(r.lines[0]!.cuts).toEqual(plan.cutPlan!.cuts);
+  expect(await preview()).toMatchObject({ free: 600, reservedHere: 600, feasible: 0, short: 1200 });
+  expect((await finish(r.id)).movements.map(m => m.qty)).toEqual([-600]);
+  await expect(finish(r.id)).rejects.toThrow('Material not covered');
+  const result = await finish(r.id, 'Customer supplied the other piece');
+  expect(result.movements).toEqual([]);
+  expect(result.batch.note).toContain('600 mm');
+  expect(result.reservation.lines[0]!.exceptions).toMatchObject([{ batch: result.batch.id, missing: 600 }]);
+  expect((await store.read(tx => tx.lots({}))).map(l => l.onHand).sort()).toEqual([200,400]);
+});
+
+it('preserves each cut and its reel through separate completions and prioritizes a full kit when partial', async () => {
+  const { hold, finish } = await reelBuild([600, 400], [1200, 1200]);
+  const r = await hold();
+  for (const unit of [1, 2]) {
+    const result = await finish(r.id);
+    expect(result.movements.map(m => -m.qty).sort()).toEqual([400, 600]);
+    const cuts = result.reservation.lines[0]!.cuts!.filter(c => c.unit === unit);
+    expect(cuts.map(c => c.id)).toEqual([`${unit}.1`, `${unit}.2`]);
+    for (const cut of cuts) expect(cut).toMatchObject({ batch: result.batch.id, issued: cut.qty, lot: result.movements.find(m => -m.qty === cut.qty)!.lot });
+  }
+  const single = await reelBuild([600, 400], [1200]);
+  expect(await single.preview()).toMatchObject({ feasible: 1, short: 1000 });
+  expect((await single.finish((await single.hold(true)).id)).movements.map(m => m.qty)).toEqual([-1000]);
+});
+
+it('credits full and named partial issues exactly once, including counted parts and old reservations', async () => {
+  for (const legacy of [false, true]) {
+    const { store, hold, finish, build } = await reelBuild([600], [2400], 1);
+    build.lines.push(requirement(1).lines[1]!);
+    await store.transact('tester', async tx => receive(tx, { item: plug, dim: 'count', qty: 10, location: (await tx.locations())[0]!.id }));
+    const r = await hold();
+    if (legacy) {
+      delete r.lines[0]!.cuts;
+      await store.transact('tester', tx => tx.putReservation(r));
+    }
+    await store.transact('tester', tx => consume(tx, r.id, { units: 1 }, undefined));
+    expect((await finish(r.id)).movements).toEqual([]);
+    const lots = await store.read(tx => tx.lots({}));
+    expect(lots.find(l => l.dim === 'length')?.onHand).toBe(1800);
+    expect(lots.find(l => l.dim === 'count')?.onHand).toBe(8);
+  }
+  const named = await reelBuild([600], [2400], 1);
+  const r = await named.hold();
+  const lot = r.lines[0]!.allocations[0]!.lot;
+  await named.store.transact('tester', tx => consume(tx, r.id, { items: [{ lot, qty: 250 }] }, undefined));
+  expect((await named.finish(r.id)).movements.map(m => m.qty)).toEqual([-350]);
+});
+
+it('carries a nested cut from the BOM into the plan and refuses an unknown continuation as a complete hold', async () => {
+  const db = loadDb();
+  const cable = structuredClone(loadDesign('dc-pigtail-lead'));
+  cable.instances.segments[0]!.lengthMm = 1000;
+  const design = splitSegmentAtBreakout(splitSegmentAtBreakout(cable, db, 'w1', { atMm: 400 }), db, 'w2', { atMm: 300 });
+  const line = () => deriveRequirement(design, db, 1, { perCutMm: 10, pct: 10 }).lines.find(l => l.dim === 'length')!;
+  expect(line()).toMatchObject({ pieces: [1000], needed: 1111 });
+  delete design.instances.segments[2]!.lengthMm;
+  expect(line().needed).toBeUndefined();
+  const example = await reelBuild([600], [1200], 1);
+  example.build.lines = [line()];
+  await expect(example.hold()).rejects.toThrow(/no length/);
+  const r = await example.hold(true);
+  await expect(example.finish(r.id)).rejects.toThrow(/unknown length/);
+});
+
+it('never credits a returned issue twice or reopens completed cuts after returning leftovers', async () => {
+  const { store, build, hold, finish } = await reelBuild([600], [2400], 2);
+  build.lines.push(requirement(2).lines[1]!);
+  await store.transact('tester', async tx => receive(tx, { item: plug, dim: 'count', qty: 10, location: (await tx.locations())[0]!.id }));
+  const r = await hold();
+  const wireLot = r.lines[0]!.allocations[0]!.lot;
+  const plugLot = r.lines[1]!.allocations[0]!.lot;
+  await store.transact('tester', tx => consume(tx, r.id, { units: 2 }, undefined));
+  const back = (lot: string, qty: number) => store.transact('tester', tx => giveBack(tx, r.id, { lot, qty }));
+  await back(wireLot, 100);
+  await back(plugLot, 1);
+  await expect(finish(r.id)).rejects.toThrow(/100 mm/);
+  const first = await finish(r.id, 'Untracked offcut');
+  expect(first.reservation.lines[0]!.cuts![0]).toMatchObject({ issued: 600, returned: 100 });
+  await expect(finish(r.id)).rejects.toThrow(/1 ea/);
+  const last = await finish(r.id, 'Customer supplied plug');
+  expect(last.movements).toEqual([]);
+  const leftover = await back(wireLot, 10);
+  expect(leftover.reservation.status).toBe('closed');
+  expect(leftover.reservation.lines[0]!.cuts).toEqual(last.reservation.lines[0]!.cuts);
+  expect((await store.read(tx => tx.lot(wireLot)))?.onHand).toBe(1310);
+});
+
+it('nets unheld demand once across builds and separates pack mismatches, missing suppliers and exceptions', async () => {
+  const { purchasing } = await import('../server/sourcing/purchasing.ts');
+  const { store, build, hold, finish } = await reelBuild([600], [100], 1);
+  build.lines.push(requirement(1).lines[1]!);
+  const prior = await hold(true);
+  await finish(prior.id, 'External materials');
+  const first = await hold(true);
+  const second = await hold(true);
+  await store.transact('tester', async tx => receive(tx, { item: plug, dim: 'count', qty: 1, location: (await tx.locations())[0]!.id }));
+  const offer = { id: 'example', item: wire, supplier: 'Synthetic', unit: 'mm', pack: 500, offeredOn: '2026-01-01', createdAt: '', createdBy: 'tester' };
+  const projection = (pack: number) => store.read(async tx => purchasing(await tx.reservations({}), await tx.lots({}), [{ ...offer, pack }], loadDb(), '2026-02-01'));
+  const lines = await projection(500);
+  const reel = lines.find(l => l.bucket === 'reel');
+  expect(reel).toMatchObject({ qty: 1200, supplier: 'Synthetic', longest: 600, reasons: ['Cut exceeds supplier pack'] });
+  expect(reel?.packs).toBeUndefined();
+  expect(reel?.origins.map(o => o.reservation).sort()).toEqual([first.id, second.id].sort());
+  expect(lines.find(l => l.bucket === 'stock')).toMatchObject({ qty: 1 });
+  expect(lines.find(l => l.bucket === 'missing')).toMatchObject({ qty: 3 });
+  expect(lines.filter(l => l.bucket === 'exception').map(l => l.qty).sort()).toEqual([2, 600]);
+  expect((await projection(1000)).find(l => l.bucket === 'reel')).toMatchObject({ packs: 2 });
+  expect((await store.read(tx => tx.lots({}))).every(l => l.reserved === 0)).toBe(true);
+});
+
+it('previews a ten-unit purchase by real pack size without holding stock and keeps copied supplier text in one cell', async () => {
+  const { buildSourcing } = await import('../server/sourcing/api.ts');
+  const { memoryOfferStore } = await import('../server/sourcing/offers.ts');
+  const { purchaseSheet } = await import('../src/inventory/purchase-copy.ts');
+  const { store, build, preview } = await reelBuild([600], [1200], 10);
+  const offers = memoryOfferStore();
+  const offer = { id: 'example', item: wire, supplier: 'Synthetic', supplierRef: '=test\tpart\nname', unit: 'm', pack: 1, offeredOn: '2025-01-01', createdAt: '', createdBy: 'tester' };
+  await offers.add(offer);
+  await offers.add({ ...offer, id: 'future', offeredOn: '2099-01-01', supplier: 'Later' });
+  const lots = await store.read(tx => tx.lots({}));
+  const result = await buildSourcing([await preview()], build, new Map([['wires:synthetic-2-core', lots]]), offers, loadDb(), '2026-01-01');
+  expect(result.sources).toMatchObject([{ bucket: 'buy', supplier: 'Synthetic', qty: 4800, pack: 1000, packs: 8, longest: 600 }]);
+  const line = result.sources[0]!;
+  const sheet = purchaseSheet([line, { ...line, bucket: 'exception' }, { ...line, bucket: 'stock' }], 'Preview × 10');
+  expect(sheet.split('\n')).toHaveLength(2);
+  const cells = sheet.split('\n')[1]!.split('\t');
+  expect(cells).toHaveLength(14);
+  expect(cells[1]).toBe("'=test part name");
+  expect(cells.slice(6, 11)).toEqual(['4800', 'mm', '1000', '8', '600']);
+  expect(await store.read(tx => tx.reservations({}))).toEqual([]);
+  expect(await store.read(tx => tx.lots({}))).toEqual(lots);
 });

@@ -55,6 +55,12 @@ const LibraryRoute = lazyRouteComponent(() => import('./routes/LibraryRoute.tsx'
 export type CableView = 'build' | 'schematic' | 'documents' | 'structure' | 'device';
 
 export interface CableSearch {
+  panel?: 'versions' | 'changes';
+  planQty?: number;
+  planRev?: number | 'working';
+  planProduct?: string;
+  planVariant?: string;
+  invalidPlan?: boolean;
   view: CableView;
   /** a selection to restore — not read by anything yet (kcf.3 scope) */
   sel?: string;
@@ -162,10 +168,33 @@ export const cablesRoute = createRoute({
   component: CablesRoute,
 });
 
+const validProductKey = (id: unknown): id is string => typeof id === 'string' && /^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(id);
+
+function cableActions(search: Record<string, unknown>): Partial<CableSearch> {
+  if (search['rev'] !== undefined) return {};
+  const panel = search['panel'];
+  if (panel === 'versions' || panel === 'changes') return { panel };
+  if (search['view'] !== undefined && search['view'] !== 'build') return {};
+  const integer = (v: unknown): number | undefined => {
+    const n = typeof v === 'string' && /^\d+$/.test(v) ? Number(v) : v;
+    return typeof n === 'number' && Number.isSafeInteger(n) && n >= 0 ? n : undefined;
+  };
+  const qty = integer(search['planQty']);
+  const rev = search['planRev'] === 'working' ? 'working' : integer(search['planRev']);
+  if ((search['planRev'] !== undefined && rev === undefined) ||
+      (search['planQty'] !== undefined && (qty === undefined || qty < 1 || qty > 100000))) return { invalidPlan: true };
+  const product = search['planProduct'], variant = search['planVariant'];
+  const plan: Partial<CableSearch> = { ...(qty === undefined ? {} : { planQty: qty }), ...(rev === undefined ? {} : { planRev: rev }) };
+  if (product === undefined && variant === undefined) return plan;
+  if (!validProductKey(product) || !validProductKey(variant) || rev === undefined) return { invalidPlan: true };
+  return { ...plan, planProduct: product, planVariant: variant };
+}
+
 export const cableRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: '/cables/$id',
   validateSearch: (search: Record<string, unknown>): CableSearch => ({
+    ...cableActions(search),
     view: isCableView(search['view']) ? search['view'] : 'build',
     ...(typeof search['sel'] === 'string' && search['sel'] !== '' ? { sel: search['sel'] } : {}),
     ...(typeof search['place'] === 'string' && /^[a-z0-9][a-z0-9-]*$/.test(search['place']) ? { place: search['place'] } : {}),
@@ -357,7 +386,16 @@ export const projectRoute = createRoute({
 export const inventoryRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: '/inventory',
-  validateSearch: (search: Record<string, unknown>): { tab?: InventoryTab } => (isInventoryTab(search['tab']) ? { tab: search['tab'] } : {}),
+  validateSearch: (search: Record<string, unknown>): { tab?: InventoryTab; design?: string; rev?: number; product?: string; variant?: string; reservation?: string } => {
+    const tab = search['tab'];
+    if (!isInventoryTab(tab)) return {};
+    if (tab === 'purchasing' && typeof search['reservation'] === 'string') return { tab, reservation: search['reservation'] };
+    if (tab !== 'units' || typeof search['design'] !== 'string') return { tab };
+    const rev = Number(search['rev']);
+    const product = search['product'], variant = search['variant'];
+    return { tab, design: search['design'], ...(Number.isSafeInteger(rev) && rev >= 0 ? { rev } : {}),
+      ...(validProductKey(product) && validProductKey(variant) ? { product, variant } : {}) };
+  },
   component: InventoryRoute,
 });
 

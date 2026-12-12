@@ -5,9 +5,10 @@
  * build. A failed rule throws `InventoryError` and the store writes nothing.
  */
 
+import { cutLengths, planCuts } from './cuts.ts';
 import type { BuildRequirement } from './requirements.ts';
 import type { InvTx } from './store.ts';
-import { BASE_UNIT, freeOf, InventoryError, itemKey, roundQty, SERIAL, versionTag, type Allocation, type Batch, type Dimension, type ItemRef, type Location, type Lot, type Measured, type Movement, type Reservation, type ReservationLine } from './types.ts';
+import { BASE_UNIT, freeOf, InventoryError, itemKey, roundQty, SERIAL, versionTag, type Allocation, type Batch, type Dimension, type ItemRef, type Location, type Lot, type Measured, type Movement, type Reservation, type ReservationLine, type ReservedCut } from './types.ts';
 
 /** `If-Match` against a record's version: absent passes (the ledger guards balances), stale refuses. */
 function checkVersion(ifMatch: string | undefined, record: { id: string; version: number }, what: string): void {
@@ -220,47 +221,41 @@ async function lotsFor(tx: InvTx, item: ItemRef, dim: Dimension, prefer?: string
  * reservation never promises a cut that would span two reels. What cannot be held stays short on
  * the line (`needed` above what is allocated); `partial: false` refuses the whole reservation instead.
  */
-export async function reserve(tx: InvTx, requirement: BuildRequirement, input: { rev?: number; label?: string; partial: boolean; prefer?: string }): Promise<Reservation> {
+export async function reserve(tx: InvTx, requirement: BuildRequirement, input: { buildVariant?: Reservation['buildVariant']; rev?: number; label?: string; partial: boolean; prefer?: string }): Promise<Reservation> {
   const lines: ReservationLine[] = [];
   const short: string[] = [];
   for (const need of requirement.lines) {
-    if (need.needed === undefined || need.needed <= 0) continue;
+    const needed = need.needed ?? need.neededAtLeast ?? 0;
+    if (need.unknown !== undefined) short.push(`${need.label}: ${need.unknown}`);
+    else if (needed <= 0) continue;
     const lots = await lotsFor(tx, need.item, need.dim, input.prefer);
-    const free = new Map(lots.map((l) => [l.id, freeOf(l)]));
-    const take = new Map<string, number>();
-    const add = (lot: string, qty: number): void => {
-      take.set(lot, roundQty((take.get(lot) ?? 0) + qty));
-      free.set(lot, roundQty((free.get(lot) ?? 0) - qty));
-    };
+    const allocations: Allocation[] = [];
+    let cuts: ReservedCut[] | undefined;
     let missing = 0;
     if (need.dim === 'length' && need.pieces !== undefined) {
-      const factor = need.needed / need.pieces.reduce((s, mm) => s + mm + requirement.allowance.perCutMm, 0) / requirement.buildQty;
-      const cuts = Array.from({ length: requirement.buildQty }, () => need.pieces!.map((mm) => roundQty((mm + requirement.allowance.perCutMm) * factor))).flat().sort((a, b) => b - a);
-      for (const cut of cuts) {
-        const fit = lots.filter((l) => (free.get(l.id) ?? 0) >= cut).sort((a, b) => (free.get(a.id) ?? 0) - (free.get(b.id) ?? 0))[0];
-        if (fit === undefined) missing = roundQty(missing + cut);
-        else add(fit.id, cut);
-      }
+      const plan = planCuts(cutLengths(need.pieces, requirement.allowance), requirement.buildQty, lots);
+      missing = plan.missing;
+      cuts = plan.cuts;
+      for (const reel of plan.reels) if (reel.used > 0) allocations.push({ lot: reel.lot, qty: reel.used, consumed: 0, returned: 0 });
     } else {
-      let left = need.needed;
+      let left = needed;
       for (const lot of lots) {
         if (left <= 0) break;
-        const qty = Math.min(left, free.get(lot.id) ?? 0);
+        const qty = Math.min(left, freeOf(lot));
         if (qty > 0) {
-          add(lot.id, qty);
+          allocations.push({ lot: lot.id, qty, consumed: 0, returned: 0 });
           left = roundQty(left - qty);
         }
       }
       missing = left;
     }
     if (missing > 0) short.push(`${need.label}: ${missing} short`);
-    const allocations: Allocation[] = [...take].map(([lot, qty]) => ({ lot, qty, consumed: 0, returned: 0 }));
-    // counted parts are whole per unit; cut and weighed stock is its share of the whole, allowance included
-    const perUnit = need.dim === 'count' ? need.perUnit : roundQty(need.needed / requirement.buildQty);
-    lines.push({ item: need.item, dim: need.dim, label: need.label, needed: need.needed, perUnit, allocations });
+    const perUnit = need.dim === 'count' ? need.perUnit : roundQty(needed / requirement.buildQty);
+    lines.push({ item: need.item, dim: need.dim, label: need.label, needed, perUnit, allocations,
+      ...(cuts === undefined ? {} : { cuts }), ...(need.unknown === undefined ? {} : { unknown: need.unknown }) });
   }
   if (short.length > 0 && !input.partial) throw new InventoryError(409, `Not enough stock to hold the whole build: ${short.join('; ')}.`, 'Reserve what there is (partial), or receive more first.');
-  if (lines.every((l) => l.allocations.length === 0)) throw new InventoryError(409, 'Nothing in stock for this build yet.', 'Receive stock first; the shortage list shows what is needed.');
+  if (lines.length === 0) throw new InventoryError(409, 'Nothing in stock for this build yet.', 'Receive stock first; the shortage list shows what is needed.');
   for (const line of lines) {
     for (const a of line.allocations) {
       const lot = (await tx.lot(a.lot, true))!;
@@ -270,6 +265,7 @@ export async function reserve(tx: InvTx, requirement: BuildRequirement, input: {
   const reservation: Reservation = {
     id: tx.newId('res'),
     design: requirement.design,
+    ...(input.buildVariant && { buildVariant: input.buildVariant }),
     ...(input.rev === undefined ? {} : { rev: input.rev }),
     buildQty: requirement.buildQty,
     ...(input.label === undefined ? {} : { label: input.label }),
@@ -307,54 +303,100 @@ function closeIfDone(r: Reservation, now: string): void {
   }
 }
 
-interface PlanStep { line: ReservationLine; alloc: Allocation; qty: number }
+interface PlanStep { alloc: Allocation; qty: number; freeOnly?: boolean }
 
-/**
- * What `units` finished units take from what the reservation holds: each line's per-unit share.
- * With `beyond`, a share the holds no longer cover (a failed unit on top of the planned ones) is
- * asked of the last lot used, which gives what free stock it has (`applyPlan`'s `soft`).
- */
-function unitsPlan(r: Reservation, units: number, beyond = false): PlanStep[] {
-  const plan: PlanStep[] = [];
-  for (const line of r.lines) {
-    if (line.released === true) continue;
-    let want = line.perUnit !== undefined ? roundQty(line.perUnit * units) : roundQty((line.needed * units) / r.buildQty);
-    if (line.dim === 'count') want = Math.ceil(want - 1e-9);
-    let last: PlanStep | undefined;
-    for (const alloc of line.allocations) {
-      const qty = Math.min(want, heldOf(alloc));
-      if (qty > 0) {
-        last = { line, alloc, qty: roundQty(qty) };
-        plan.push(last);
-        want = roundQty(want - qty);
-      }
+function oneUnit(line: ReservationLine, r: Reservation): number {
+  const qty = line.perUnit ?? roundQty(line.needed / r.buildQty);
+  return line.dim === 'count' ? Math.ceil(qty - 1e-9) : qty;
+}
+
+/** Charge each cut to its assigned lot once. Named issues can pay down part of that cut. */
+function issueCuts(line: ReservationLine, cuts: ReservedCut[], batch?: string): { steps: PlanStep[]; missing: number } {
+  const totals = new Map<string, number>();
+  let missing = 0;
+  for (const cut of cuts) {
+    if (batch !== undefined) cut.batch = batch;
+    missing = roundQty(missing + (cut.returned ?? 0));
+    const qty = roundQty(cut.qty - cut.issued);
+    if (qty <= 0) continue;
+    if (!cut.lot || line.released) {
+      missing = roundQty(missing + qty);
+      continue;
     }
-    if (beyond && want > 0) {
-      const alloc = line.allocations.at(-1);
-      if (last !== undefined) last.qty = roundQty(last.qty + want);
-      else if (alloc !== undefined) plan.push({ line, alloc, qty: want });
-    }
+    totals.set(cut.lot, roundQty((totals.get(cut.lot) ?? 0) + qty));
+    cut.issued = cut.qty;
   }
-  return plan;
+  const steps = [...totals].map(([lot, qty]) => {
+    const alloc = line.allocations.find(a => a.lot === lot);
+    if (!alloc || heldOf(alloc) < qty) throw new InventoryError(409, 'The held reel no longer covers its planned cuts. Check the reservation.');
+    return { alloc, qty };
+  });
+  return { steps, missing };
+}
+
+/** Counted material and reservations created before cuts were stored. Never spend free
+ * material to cover an earlier issue. A legacy length has no defensible piece boundaries. */
+function issueQuantity(line: ReservationLine, r: Reservation, units: number, complete: boolean): { steps: PlanStep[]; missing: number } {
+  const steps: PlanStep[] = [];
+  const perUnit = oneUnit(line, r);
+  const issued = roundQty(line.allocations.reduce((sum, a) => sum + a.consumed - a.returned, 0));
+  const credited = line.credited ?? Math.min(issued, roundQty(perUnit * (r.unitsDone ?? 0)));
+  const want = roundQty(perUnit * units);
+  const prior = complete ? Math.min(want, Math.max(0, roundQty(issued - credited))) : 0;
+  let left = roundQty(want - prior);
+  if (!line.released) for (const alloc of line.allocations) {
+    if (left <= 0) break;
+    const held = heldOf(alloc);
+    const qty = line.dim === 'length' && perUnit > 0 && held < left
+      ? roundQty(Math.floor(held / perUnit) * perUnit) : Math.min(left, held);
+    if (qty <= 0) continue;
+    steps.push({ alloc, qty });
+    left = roundQty(left - qty);
+  }
+  if (complete) line.credited = roundQty(credited + want - left);
+  return { steps, missing: left };
+}
+
+/** Failed units are additional attempts. Preserve the holds of future good units. */
+async function failedPlan(tx: InvTx, line: ReservationLine, r: Reservation, failed: number, batch: string): Promise<{ steps: PlanStep[]; missing: number }> {
+  const steps: PlanStep[] = [];
+  const lots = await lotsFor(tx, line.item, line.dim);
+  const take = (lot: string, qty: number): void => {
+    let alloc = line.allocations.find(a => a.lot === lot);
+    if (!alloc) line.allocations.push(alloc = { lot, qty: 0, consumed: 0, returned: 0 });
+    steps.push({ alloc, qty, freeOnly: true });
+  };
+  if (line.cuts) {
+    const lengths = line.cuts.filter(c => c.unit === 1 && !c.failed).map(c => c.qty);
+    const plan = planCuts(lengths, failed, lots);
+    for (const cut of plan.cuts) line.cuts.push({ ...cut, id: `${batch}.failed.${cut.id}`, failed: true, batch, issued: cut.lot ? cut.qty : 0 });
+    for (const reel of plan.reels) if (reel.used > 0) take(reel.lot, reel.used);
+    return { steps, missing: plan.missing };
+  }
+  const perUnit = oneUnit(line, r);
+  let missing = roundQty(failed * perUnit);
+  for (const lot of lots) {
+    if (missing <= 0) break;
+    const available = line.dim === 'length' && perUnit > 0 ? Math.floor(freeOf(lot) / perUnit) * perUnit : freeOf(lot);
+    const qty = Math.min(available, missing);
+    if (qty > 0) take(lot.id, qty);
+    missing = roundQty(missing - qty);
+  }
+  line.credited = roundQty((line.credited ?? 0) + failed * perUnit - missing);
+  return { steps, missing };
 }
 
 /** Take a plan's stock out, lots locked in id order (one order for every writer: fewer deadlocks). */
-async function applyPlan(tx: InvTx, r: Reservation, plan: readonly PlanStep[], extra: { note?: string; batch?: string; soft?: boolean }): Promise<Movement[]> {
+async function applyPlan(tx: InvTx, r: Reservation, plan: readonly PlanStep[], extra: { note?: string; batch?: string }): Promise<Movement[]> {
   for (const id of [...new Set(plan.map((p) => p.alloc.lot))].sort()) await mustLot(tx, id);
   const movements: Movement[] = [];
   for (const step of plan) {
     const lot = await mustLot(tx, step.alloc.lot);
-    const fromHeld = Math.min(step.qty, heldOf(step.alloc));
-    let over = roundQty(step.qty - fromHeld);
-    // soft: a failed unit's extra share takes what free stock there is; the record is not refused for it
-    if (extra.soft === true && over > freeOf(lot)) {
-      over = Math.max(0, freeOf(lot));
-      step.qty = roundQty(fromHeld + over);
-      if (step.qty <= 0) continue;
-    }
+    const fromHeld = step.freeOnly ? 0 : Math.min(step.qty, heldOf(step.alloc));
+    const over = roundQty(step.qty - fromHeld);
     if (over > freeOf(lot)) throw new InventoryError(409, `Lot '${lot.id}' has ${roundQty(fromHeld + freeOf(lot))} available for this build.`);
     step.alloc.consumed = roundQty(step.alloc.consumed + step.qty);
-    if (step.alloc.consumed > step.alloc.qty) step.alloc.qty = step.alloc.consumed;
+    if (over > 0) step.alloc.qty = roundQty(step.alloc.qty + over);
     const next: Lot = { ...lot, onHand: roundQty(lot.onHand - step.qty), reserved: roundQty(lot.reserved - fromHeld), version: lot.version + 1 };
     await tx.putLot(next);
     movements.push(await record(tx, next, { kind: 'consume', qty: -step.qty, reservation: r.id, ...(extra.batch === undefined ? {} : { batch: extra.batch }), ...(extra.note === undefined ? {} : { note: extra.note }) }));
@@ -376,15 +418,35 @@ export async function consume(tx: InvTx, id: string, input: { items?: ConsumeIte
   const r = await mustOpen(tx, id, ifMatch);
   const plan: PlanStep[] = [];
   if (input.units !== undefined) {
-    if (!(input.units > 0) || input.units > r.buildQty) throw new InventoryError(422, `Units are between 1 and ${r.buildQty}.`);
-    plan.push(...unitsPlan(r, input.units));
+    if (!Number.isInteger(input.units) || !(input.units > 0) || input.units > r.buildQty) throw new InventoryError(422, `Units are between 1 and ${r.buildQty}.`);
+    for (const line of r.lines) {
+      if (line.released) continue;
+      if (line.cuts === undefined) plan.push(...issueQuantity(line, r, input.units, false).steps);
+      else {
+        const pending = line.cuts.filter(c => !c.batch && c.lot && c.issued < c.qty);
+        const selected = new Set([...new Set(pending.map(c => c.unit))].slice(0, input.units));
+        plan.push(...issueCuts(line, pending.filter(c => selected.has(c.unit))).steps);
+      }
+    }
   } else {
     for (const item of input.items ?? []) {
       const line = r.lines.find((l) => l.allocations.some((a) => a.lot === item.lot));
       const alloc = line?.allocations.find((a) => a.lot === item.lot);
       if (line === undefined || alloc === undefined) throw new InventoryError(422, `Lot '${item.lot}' is not held by this reservation.`);
       if (!(item.qty > 0)) throw new InventoryError(422, 'Consume a quantity above zero.');
-      plan.push({ line, alloc, qty: roundQty(item.qty) });
+      if (line.released) throw new InventoryError(422, 'This line was released.');
+      if (line.cuts !== undefined) {
+        let left = roundQty(item.qty);
+        for (const cut of line.cuts) {
+          if (left <= 0) break;
+          if (cut.batch || cut.lot !== item.lot) continue;
+          const paid = Math.min(left, roundQty(cut.qty - cut.issued));
+          cut.issued = roundQty(cut.issued + paid);
+          left = roundQty(left - paid);
+        }
+        if (left > 0) throw new InventoryError(422, 'Issue only the planned cuts from this reel.');
+      }
+      plan.push({ alloc, qty: roundQty(item.qty) });
     }
   }
   if (plan.length === 0) throw new InventoryError(422, 'Nothing to consume.');
@@ -403,8 +465,9 @@ export async function consume(tx: InvTx, id: string, input: { items?: ConsumeIte
 export async function giveBack(tx: InvTx, id: string, input: { lot: string; qty: number; into?: string; note?: string }): Promise<{ reservation: Reservation; movement: Movement }> {
   const r = await tx.reservation(id, true);
   if (r === undefined) throw new InventoryError(404, `There is no reservation '${id}'.`);
-  const alloc = r.lines.flatMap((l) => l.allocations).find((a) => a.lot === input.lot);
-  if (alloc === undefined) throw new InventoryError(422, `Lot '${input.lot}' was not used by this reservation.`);
+  const line = r.lines.find(l => l.allocations.some(a => a.lot === input.lot));
+  const alloc = line?.allocations.find(a => a.lot === input.lot);
+  if (line === undefined || alloc === undefined) throw new InventoryError(422, `Lot '${input.lot}' was not used by this reservation.`);
   const qty = roundQty(input.qty);
   if (!(qty > 0)) throw new InventoryError(422, 'Return a quantity above zero.');
   if (qty > roundQty(alloc.consumed - alloc.returned)) throw new InventoryError(422, `Only ${roundQty(alloc.consumed - alloc.returned)} was taken from that lot for this build.`);
@@ -412,6 +475,20 @@ export async function giveBack(tx: InvTx, id: string, input: { lot: string; qty:
   const source = input.into === undefined ? target : await mustLot(tx, input.lot);
   if (itemKey(target.item) !== itemKey(source.item) || target.dim !== source.dim) throw new InventoryError(422, 'Return into a lot of the same item.');
   alloc.returned = roundQty(alloc.returned + qty);
+  // Unfinished cuts cannot reuse returned wire. A leftover from a completed batch never
+  // reopens its cut. For counted parts cap prior credit at what is still issued.
+  if (line.cuts) {
+    let left = qty;
+    for (const cut of line.cuts) {
+      if (left <= 0) break;
+      if (cut.batch || cut.lot !== input.lot) continue;
+      const returned = Math.min(left, roundQty(cut.issued - (cut.returned ?? 0)));
+      if (returned > 0) cut.returned = roundQty((cut.returned ?? 0) + returned);
+      left = roundQty(left - returned);
+    }
+  } else if (line.credited !== undefined) {
+    line.credited = Math.min(line.credited, roundQty(line.allocations.reduce((sum, a) => sum + a.consumed - a.returned, 0)));
+  }
   const next: Lot = { ...target, onHand: roundQty(target.onHand + qty), version: target.version + 1 };
   await tx.putLot(next);
   const movement = await record(tx, next, { kind: 'return', qty, reservation: r.id, ...(input.note === undefined ? {} : { note: input.note }) });
@@ -449,6 +526,7 @@ export async function release(tx: InvTx, id: string, input: { items?: ItemRef[] 
  * ------------------------------------------------------------------ */
 
 export interface BatchInput {
+  materialException?: string;
   units: number;
   failed?: number;
   batchCode?: string;
@@ -500,22 +578,39 @@ function measuredOf(m: Measured | undefined): Measured {
 }
 
 /**
- * Finish units of a build: part of it (3 of 10 today) or the rest. Each good or failed unit takes
- * its share of what the reservation holds (as `consume` with `units`), the batch is recorded with
+ * Finish part or all of a build, crediting pre-issued material and keeping future holds intact.
+ * Failed attempts draw on free stock. An uncovered quantity needs an explicit reason. Record
  * its serials and code, the reservation counts the good units, and with `into` they go on the
  * shelf as a lot of the design. When every unit is done, what is still held is let go and the
  * reservation closes.
  */
 export async function completeUnits(tx: InvTx, id: string, input: BatchInput, ifMatch: string | undefined): Promise<{ reservation: Reservation; batch: Batch; movements: Movement[]; lot?: Lot }> {
   const r = await mustOpen(tx, id, ifMatch);
+  if (r.buildVariant && input.into !== undefined) throw new InventoryError(422, 'A Lineup variant cannot be shelved as interchangeable design stock.');
   const item: ItemRef = { kind: 'designs', id: r.design };
   const { units, failed, serials } = await checkBatch(tx, item, input);
   const done = r.unitsDone ?? 0;
   const left = roundQty(r.buildQty - done);
   if (units > left) throw new InventoryError(422, `This build has ${left} unit(s) left to finish (${done} of ${r.buildQty} done).`, 'Reserve another build for more.');
+  if (failed > 100_000) throw new InventoryError(422, 'Record up to 100000 failed units in one batch.');
   const batchId = tx.newId('bat');
-  const note = input.note;
-  const movements = await applyPlan(tx, r, unitsPlan(r, units + failed, true), { batch: batchId, soft: true, ...(note === undefined ? {} : { note }) });
+  const plan: PlanStep[] = [];
+  const exceptions: string[] = [];
+  const reason = input.materialException?.trim();
+  for (const line of r.lines) {
+    const good = line.cuts === undefined ? issueQuantity(line, r, units, true)
+      : issueCuts(line, line.cuts.filter(c => !c.failed && c.unit > done && c.unit <= done + units), batchId);
+    const scrap = failed > 0 ? await failedPlan(tx, line, r, failed, batchId) : { steps: [], missing: 0 };
+    plan.push(...good.steps, ...scrap.steps);
+    const missing = roundQty(good.missing + scrap.missing);
+    if (missing > 0 || line.unknown !== undefined) {
+      exceptions.push(`${line.label}: ${missing > 0 ? `${missing} ${BASE_UNIT[line.dim]}` : ''}${line.unknown ? ' + unknown length' : ''}`);
+      if (reason) (line.exceptions ??= []).push({ batch: batchId, reason, missing, ...(line.unknown ? { unknown: line.unknown } : {}) });
+    }
+  }
+  if (exceptions.length && !reason) throw new InventoryError(409, `Material not covered: ${exceptions.join('; ')}.`, 'Record the other material source or enter a material exception reason.');
+  const note = exceptions.length ? [input.note, `Material exception: ${reason} (${exceptions.join('; ')})`].filter(Boolean).join(' · ') : input.note;
+  const movements = await applyPlan(tx, r, plan, { batch: batchId, ...(note === undefined ? {} : { note }) });
   const lot = input.into === undefined || units === 0 ? undefined : await receiveMade(tx, item, units, input.into, batchId, input.batchCode, serials);
   if (lot !== undefined) movements.push(...(await tx.movements({ lot: lot.id, limit: 1 })));
   const batch: Batch = {
@@ -523,6 +618,7 @@ export async function completeUnits(tx: InvTx, id: string, input: BatchInput, if
     item,
     ...(r.rev === undefined ? {} : { rev: r.rev }),
     reservation: r.id,
+    ...(r.buildVariant && { buildVariant: r.buildVariant }),
     units,
     failed,
     ...(input.batchCode === undefined ? {} : { batchCode: input.batchCode }),

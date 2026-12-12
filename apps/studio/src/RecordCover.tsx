@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState, type JSX } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { Button, Select, useEditLocked } from '@wirehub/editor-react';
+import { Button, Select, sourceLabel, useEditLocked, useIntegrationDetails } from '@wirehub/editor-react';
 import { coverHref, resolveCover, type CoverKind } from './representations.ts';
 import { CoverAccessDenied, coverKey, readCover, saveCover } from './representations.browser.ts';
 
@@ -52,6 +52,7 @@ export function RecordCover({ kind = 'pcbas', id, label, compact = false, editab
   const [seenRef, seen] = useSeen(compact);
   const query = useQuery({ queryKey: coverKey(kind, id), queryFn: () => (compact ? readRowCover(kind, id) : readCover(kind, id)), retry: false, staleTime: 30_000, enabled: seen });
   const locked = useEditLocked();
+  const details = useIntegrationDetails();
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState<string>();
   const [failedAsset, setFailedAsset] = useState<string>();
@@ -95,7 +96,7 @@ export function RecordCover({ kind = 'pcbas', id, label, compact = false, editab
     : query.isPending ? 'Loading preview…' : 'No preview'}</span>
     : <img src={image} loading="lazy" alt={`${label} — ${candidate!.label}`} className={compact ? `${thumbClass} object-contain` : 'h-32 w-56 rounded-sm border border-line bg-raised object-contain'}
       onError={() => { setFailedAsset(asset); void query.refetch(); }} />;
-  if (compact) return <span ref={seenRef} className="inline-flex shrink-0 items-center justify-center" title={resolved?.state === 'stale' ? `${chosenStale ?? 'Cover source changed.'} Showing an automatic preview.` : candidate?.src}>{picture}</span>;
+  if (compact) return <span ref={seenRef} className="inline-flex shrink-0 items-center justify-center" title={resolved?.state === 'stale' ? `${chosenStale ?? 'Cover source changed.'} Showing an automatic preview.` : candidate?.src && sourceLabel(candidate.src, details)}>{picture}</span>;
   // nothing to show or choose yet (no source preview at all): no empty cover row
   if (data !== undefined && data.choice === null && !data.candidates.some((c) => c.asset !== undefined) && message === undefined) return <></>;
   // one row: the picture, then the preview picker and the cover actions beside it (the caption is the tooltip)

@@ -5,11 +5,12 @@
  */
 import { useQuery } from '@tanstack/react-query';
 import { Link, useMatches } from '@tanstack/react-router';
-import { Button, Callout, KeyValues, Page } from '@wirehub/editor-react';
+import { useIntegrationDetails, Button, Callout, Checkbox, KeyValues, Page } from '@wirehub/editor-react';
 import { useState, type JSX } from 'react';
 import { toast } from 'sonner';
 
 import { request } from '../persistence.browser.ts';
+import { useDraftSignOut } from '../design-draft-review.tsx';
 import { useStudio } from '../studio-context.tsx';
 import { RouteHeader } from '../shell/RouteHeader.tsx';
 import { TokensPanel } from './TokensPanel.tsx';
@@ -56,11 +57,7 @@ function MyAccount({ error }: { error?: string }): JSX.Element {
     setBusy(undefined);
     toast.error(out.message ?? 'Could not connect that account.');
   };
-  const signOut = async (): Promise<void> => {
-    setBusy('sign-out');
-    await auth('/sign-out', {});
-    window.location.href = '/sign-in';
-  };
+  const signOut = useDraftSignOut();
   return (
     <div className="flex max-w-xl flex-col gap-4 p-4" data-testid="my-account">
       {error === undefined ? null : <Callout tone="err">That sign-in provider could not be connected ({error.slice(0, 60)}). Use the same verified email as this account.</Callout>}
@@ -79,7 +76,8 @@ function MyAccount({ error }: { error?: string }): JSX.Element {
         <Link to="/account/tokens" className="cs-ui-btn no-underline" data-variant="secondary">
           API tokens
         </Link>
-        <Button disabled={busy !== undefined} loading={busy === 'sign-out'} onClick={() => void signOut()}>
+        {signOut.dialog}
+        <Button disabled={busy !== undefined || signOut.busy} loading={signOut.busy} onClick={signOut.request}>
           Sign out
         </Button>
       </div>
@@ -89,15 +87,23 @@ function MyAccount({ error }: { error?: string }): JSX.Element {
 
 /** `/sign-in` (My account) and `/account/tokens` (API tokens) */
 export function AccountRoute(): JSX.Element {
+  const { me, setIntegrationDetails } = useStudio();
+  const details = useIntegrationDetails();
+  const account = me?.source === 'session' && me.instance?.accounts === true;
   const matches = useMatches();
   const match = matches[matches.length - 1];
   const tokens = match?.pathname === '/account/tokens';
   const error = (match?.search as { error?: string } | undefined)?.error;
   return (
     <Page testId="account">
-      <RouteHeader title={tokens ? 'API tokens' : 'My account'} help={false} />
-      <div className="flex min-h-0 flex-1 flex-col">
-        <Gate>{tokens ? <TokensPanel /> : <MyAccount {...(error === undefined || error === '' ? {} : { error })} />}</Gate>
+      <RouteHeader title={tokens ? 'API tokens' : account ? 'My account' : 'My preferences'} help={false} />
+      <div className="flex min-h-0 flex-1 flex-col overflow-auto">
+        {tokens ? <Gate><TokensPanel /></Gate> : <>
+          <div className="px-4 py-3 text-sm" title="Show source tools and client setup instructions">
+            <Checkbox label="Integration details" checked={details} disabled={me === undefined} onCheckedChange={setIntegrationDetails} />
+          </div>
+          {account ? <MyAccount {...(error === undefined || error === '' ? {} : { error })} /> : null}
+        </>}
       </div>
     </Page>
   );

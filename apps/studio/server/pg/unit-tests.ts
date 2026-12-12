@@ -30,6 +30,7 @@ export function pgUnitTestStore(db: Db, orgId: string): UnitTestStore {
   return {
     list: (f) => inOrg(db, orgId, async (tx) => {
       const parts = [sql`true`];
+      if (f.units !== undefined) parts.push(sql`unit_id = ANY(${[...f.units]}::text[])`);
       if (f.unit !== undefined) parts.push(sql`unit_id = ${f.unit}`);
       if (f.design !== undefined) parts.push(sql`design_id = ${f.design}`);
       return (await sql<Row>`SELECT * FROM studio.inv_unit_test WHERE ${sql.join(parts, sql` AND `)} ORDER BY at DESC, id DESC`.execute(tx)).rows.map(testOf);

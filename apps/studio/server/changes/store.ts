@@ -7,8 +7,8 @@ import { randomBytes } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 
-import { writeFileAtomic } from '../atomic-write.ts';
-import { ChangeError, type ChangeRecord, type ChangeStore } from './types.ts';
+import { recoverFileGroup, withFileGroup, writeFileAtomic } from '../atomic-write.ts';
+import { ChangeError, type ChangeRecord, type ChangeStore, type OrderRelease } from './types.ts';
 
 export const newChangeId = (): string => `chg-${randomBytes(5).toString('hex')}`;
 
@@ -28,10 +28,23 @@ function apply(all: ChangeRecord[], record: Omit<ChangeRecord, 'events'>, expect
   return next;
 }
 
+function release(all: ChangeRecord[], { order, event }: OrderRelease): void {
+  const current = all.find((r) => r.number === order.number);
+  if (current?.id !== order.id || current.status !== 'approved') throw new ChangeError(409, order.number + ' is no longer approved.');
+  apply(all, { ...current, status: 'released', updatedAt: event.at, releasedAt: event.at }, order.version, [event]);
+}
+
 export function memoryChangeStore(): ChangeStore {
   const all: ChangeRecord[] = [];
   return {
     backend: 'memory',
+    async atomicRelease(transition, run) {
+      const staged = [...all];
+      release(staged, transition);
+      const result = await run();
+      all.splice(0, all.length, ...staged);
+      return result;
+    },
     list: async () => structuredClone(all),
     get: async (number) => structuredClone(all.find((r) => r.number === number)),
     save: async (record, expected, events) => structuredClone(apply(all, record, expected, events)),
@@ -40,7 +53,14 @@ export function memoryChangeStore(): ChangeStore {
 
 export function fileChangeStore(dir: string): ChangeStore {
   const path = join(dir, 'state.json');
+  const journal = join(dir, 'release.pending');
+  recoverFileGroup(journal);
+  const write = (all: ChangeRecord[]) => {
+    mkdirSync(dir, { recursive: true });
+    writeFileAtomic(path, `${JSON.stringify({ records: all }, null, 1)}\n`);
+  };
   const load = (): ChangeRecord[] => {
+    recoverFileGroup(journal);
     if (!existsSync(path)) return [];
     const parsed = JSON.parse(readFileSync(path, 'utf8')) as { records?: ChangeRecord[] };
     return Array.isArray(parsed.records) ? parsed.records : [];
@@ -48,14 +68,20 @@ export function fileChangeStore(dir: string): ChangeStore {
   let queue: Promise<unknown> = Promise.resolve();
   return {
     backend: 'files',
+    atomicRelease: (transition, run) => withFileGroup(journal, async () => {
+      const all = load();
+      release(all, transition);
+      const result = await run();
+      write(all);
+      return result;
+    }),
     list: async () => load(),
     get: async (number) => load().find((r) => r.number === number),
     save: (record, expected, events) => {
       const run = queue.then(() => {
         const all = load();
         const out = apply(all, record, expected, events);
-        mkdirSync(dir, { recursive: true });
-        writeFileAtomic(path, `${JSON.stringify({ records: all }, null, 1)}\n`);
+        write(all);
         return out;
       });
       queue = run.catch(() => undefined);

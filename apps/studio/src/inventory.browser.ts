@@ -4,18 +4,19 @@ import type { Outcome } from '@wirehub/editor-react';
 import type { MassMissing, MassValue } from '@wirehub/model';
 
 import type { ShortageLine } from '../server/inventory/requirements.ts';
-import type { Allowance, Batch as StoredBatch, Dimension, ItemKind, ItemRef, Location, Lot, Measured, Movement, Reservation } from '../server/inventory/types.ts';
+import type { Allowance, BuildVariant, Batch as StoredBatch, Dimension, ItemKind, ItemRef, Location, Lot, Measured, Movement, Reservation } from '../server/inventory/types.ts';
+import type { PurchasingLine } from '../server/sourcing/purchasing.ts';
 import type { SourcingSummary } from '../server/sourcing/rollup.ts';
 import { request } from './definitions.browser.ts';
 
 /** A batch as the API answers it: a measured unit mass carries the derived estimate beside it (`docs/mass.md`). */
 export type Batch = StoredBatch & { massEstimate?: MassValue };
 
-export type { Allowance, Dimension, ItemKind, ItemRef, Location, Lot, Measured, Movement, Reservation, ShortageLine };
+export type { BuildVariant, Allowance, Dimension, ItemKind, ItemRef, Location, Lot, Measured, Movement, Reservation, ShortageLine };
 
 export const inventoryKey = ['inventory'] as const;
 export const itemStockKey = (item: ItemRef) => ['inventory', 'item', item.kind, item.id] as const;
-export const buildKey = (design: string, qty: number, allowance: Allowance, explode = false, rev?: number) => ['inventory', 'build', design, qty, allowance.perCutMm, allowance.pct, explode, rev ?? 'working'] as const;
+export const buildKey = (design: string, qty: number, allowance: Allowance, explode = false, rev?: number, product?: string, variant?: string) => ['inventory', 'build', design, qty, allowance.perCutMm, allowance.pct, explode, rev ?? 'working', product, variant] as const;
 
 export interface InventoryView {
   backend: 'pg' | 'files' | 'memory';
@@ -36,6 +37,12 @@ export interface ItemStock {
 }
 
 export interface BuildView {
+  buildVariant?: BuildVariant;
+  sources?: PurchasingLine[];
+  offersUnavailable?: boolean;
+  previewHash?: string;
+  changedAt?: string;
+  feasible?: number;
   design: string;
   label: string;
   buildQty: number;
@@ -64,8 +71,8 @@ export const fetchItemStock = (item: ItemRef): Promise<Outcome<ItemStock>> => re
 export const fetchMovements = (filter: { lot?: string; limit?: number } = {}): Promise<Outcome<{ movements: Movement[]; labels?: Record<string, string> }>> =>
   request<{ movements: Movement[]; labels?: Record<string, string> }>(`${base}/movements?limit=${filter.limit ?? 200}${filter.lot === undefined ? '' : `&lot=${enc(filter.lot)}`}`);
 /** `rev`: what a saved revision needs; absent = the working copy. */
-export const fetchBuild = (design: string, qty: number, allowance: Allowance, explode = false, rev?: number): Promise<Outcome<BuildView>> =>
-  request<BuildView>(`${base}/builds/${enc(design)}?qty=${qty}&perCutMm=${allowance.perCutMm}&pct=${allowance.pct}${explode ? '&explode=1' : ''}${rev === undefined ? '' : `&rev=${rev}`}`);
+export const fetchBuild = (design: string, qty: number, allowance: Allowance, explode = false, rev?: number, product?: string, variant?: string): Promise<Outcome<BuildView>> =>
+  request<BuildView>(`${base}/builds/${enc(design)}?qty=${qty}&perCutMm=${allowance.perCutMm}&pct=${allowance.pct}${explode ? '&explode=1' : ''}${rev === undefined ? '' : `&rev=${rev}`}${product === undefined ? '' : `&product=${enc(product)}`}${variant === undefined ? '' : `&variant=${enc(variant)}`}`);
 
 export const fetchBatches = (filter: { item?: ItemRef; limit?: number } = {}): Promise<Outcome<{ batches: Batch[]; labels?: Record<string, string> }>> =>
   request<{ batches: Batch[]; labels?: Record<string, string> }>(`${base}/batches?limit=${filter.limit ?? 200}${filter.item === undefined ? '' : `&item=${enc(`${filter.item.kind}:${filter.item.id}`)}`}`);
@@ -89,7 +96,7 @@ export interface BatchForm {
   into?: string;
   note?: string;
 }
-export const completeUnits = (r: Reservation, input: BatchForm): Promise<Outcome<{ reservation: Reservation; batch: Batch }>> => post(`/reservations/${enc(r.id)}/complete`, input, tag(r));
+export const completeUnits = (r: Reservation, input: BatchForm & { materialException?: string }): Promise<Outcome<{ reservation: Reservation; batch: Batch }>> => post(`/reservations/${enc(r.id)}/complete`, input, tag(r));
 /** Finished units made elsewhere (a contract maker): no parts taken, built to a saved revision (default the latest). */
 export const receiveFinishedBatch = (design: string, input: BatchForm & { rev?: number }): Promise<Outcome<{ batch: Batch }>> => post(`/builds/${enc(design)}/receive`, input);
 export const recordBatch = (input: BatchForm & { item: ItemRef; variant?: string; consume: { lot: string; qty: number; unit: string }[] }): Promise<Outcome<{ batch: Batch }>> => post('/batches', input);
@@ -99,8 +106,8 @@ export const receiveStock = (input: { item: ItemRef; qty: number; unit: string; 
 export const moveLot = (lot: Lot, to: string, qty?: { qty: number; unit: string }): Promise<Outcome<{ lot: Lot; split?: Lot }>> => post(`/lots/${enc(lot.id)}/move`, { to, ...(qty ?? {}) }, tag(lot));
 export const adjustLot = (lot: Lot, input: { count?: number; delta?: number; unit: string; reason?: string }): Promise<Outcome<{ lot: Lot }>> => post(`/lots/${enc(lot.id)}/adjust`, input, tag(lot));
 /** `rev`: the saved revision the build is made to; absent = the working copy (pinned when it equals the latest save). */
-export const reserveBuild = (design: string, qty: number, allowance: Allowance, explode = false, label?: string, rev?: number): Promise<Outcome<{ reservation: Reservation }>> =>
-  post('/reservations', { design, qty, ...allowance, ...(explode ? { explode } : {}), ...(label === undefined ? {} : { label }), ...(rev === undefined ? {} : { rev }) });
+export const reserveBuild = (design: string, qty: number, allowance: Allowance, explode = false, label?: string, rev?: number, partial = false, source?: { product?: string; variant?: string; previewHash?: string; repeatBatch?: string; draft?: boolean }): Promise<Outcome<{ reservation: Reservation }>> =>
+  post('/reservations', { design, qty, partial, ...source, ...allowance, ...(explode ? { explode } : {}), ...(label === undefined ? {} : { label }), ...(rev === undefined ? {} : { rev }) });
 export const consumeUnits = (r: Reservation, units: number): Promise<Outcome<{ reservation: Reservation }>> => post(`/reservations/${enc(r.id)}/consume`, { units }, tag(r));
 export const returnLeftover = (r: Reservation, lot: string, qty: number, unit: string): Promise<Outcome<{ reservation: Reservation }>> => post(`/reservations/${enc(r.id)}/return`, { lot, qty, unit });
 export const releaseReservation = (r: Reservation): Promise<Outcome<{ reservation: Reservation }>> => post(`/reservations/${enc(r.id)}/release`, {}, tag(r));
@@ -152,3 +159,17 @@ export const unwrap = async <T,>(out: Promise<Outcome<T>>): Promise<T> => {
   if (!r.ok) throw new Error(`${r.message}${r.hint === undefined ? '' : ` ${r.hint}`}`);
   return r.value;
 };
+
+/** Only remaining obligations are short. Completed exceptions are separately visible in Purchasing. */
+export function shortLines(r: Pick<Reservation, 'lines'> & Partial<Pick<Reservation, 'unitsDone' | 'buildQty'>>): number {
+  const done = r.unitsDone ?? 0;
+  if (r.buildQty !== undefined && done >= r.buildQty) return 0;
+  return r.lines.filter(line => {
+    if (line.unknown) return true;
+    if (line.cuts) return line.cuts.some(c => !c.batch && (!c.lot || c.returned || (line.released && c.issued < c.qty)));
+    const perUnit = line.perUnit ?? line.needed / (r.buildQty ?? 1);
+    const need = line.needed - done * perUnit;
+    const heldOrIssued = line.allocations.reduce((sum, a) => sum + a.qty - (a.returned ?? 0), 0);
+    return heldOrIssued - (line.credited ?? done * perUnit) < need - 1e-6;
+  }).length;
+}

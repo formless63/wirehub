@@ -167,9 +167,11 @@ export function LibraryRoute(): JSX.Element {
       {...(boardPage === undefined ? {} : { onUseFile: () => void navigate({ href: `/m/${boardPage.module}/${boardPage.path}?update=${encodeURIComponent(board.id)}&source=stored` }) })} />,
   }), [boardPage, navigate, boardEditable]);
 
+  // These callbacks mirror a change already confirmed in Library, or a completed save.
+  // Other links, cross-record opens and browser history still use the router blocker.
   const onKindChange = useCallback(
     (next: LibraryKind): void => {
-      void navigate({ to: '/library/$kind', params: { kind: KIND_TO_URL[next] }, search: packFilter === undefined ? {} : { pack: packFilter } });
+      void navigate({ ignoreBlocker: true, to: '/library/$kind', params: { kind: KIND_TO_URL[next] }, search: packFilter === undefined ? {} : { pack: packFilter } });
     },
     [navigate, packFilter],
   );
@@ -177,9 +179,9 @@ export function LibraryRoute(): JSX.Element {
   const onSelectId = useCallback(
     (id: string | undefined): void => {
       if (id === undefined) {
-        void navigate({ to: '/library/$kind', params: { kind: KIND_TO_URL[kind] }, search: packFilter === undefined ? {} : { pack: packFilter } });
+        void navigate({ ignoreBlocker: true, to: '/library/$kind', params: { kind: KIND_TO_URL[kind] }, search: packFilter === undefined ? {} : { pack: packFilter } });
       } else {
-        void navigate({ to: '/library/$kind/$id', params: { kind: KIND_TO_URL[kind], id }, search: packFilter === undefined ? {} : { pack: packFilter } });
+        void navigate({ ignoreBlocker: true, to: '/library/$kind/$id', params: { kind: KIND_TO_URL[kind], id }, search: packFilter === undefined ? {} : { pack: packFilter } });
       }
     },
     [navigate, kind, packFilter],
@@ -237,8 +239,9 @@ export function LibraryRoute(): JSX.Element {
     <RouteHeader title="Library" secondary={<Link to="/part-numbers" className="cs-ui-btn no-underline" title="Numbers used twice, parts without a number, numbers the scheme objects to">Numbering</Link>} />
     <div className="cs-editor min-h-0 flex-1">
       <EditLockScope record={selectedId === undefined ? undefined : definitionRecord(kind, selectedId)}>
-      <LibraryNavigationGuard>
+      <LibraryNavigationGuard>{(dirty) => (
       <Library
+        hasUnsavedEdits={dirty}
         {...(packFilter === undefined ? {} : { packFilter })}
         onPackFilterChange={(pack) => {
           const search = pack === undefined ? {} : { pack };
@@ -362,7 +365,7 @@ export function LibraryRoute(): JSX.Element {
         extraTabs={VOCAB_TAB(() => void navigate({ to: '/library/$kind', params: { kind: 'vocabulary' } }))}
         onOpenDesign={(id) => void navigate({ to: '/cables/$id', params: { id } })}
       />
-      </LibraryNavigationGuard>
+      )}</LibraryNavigationGuard>
       </EditLockScope>
       {compare === undefined ? null : <CompareHost registry={modules} db={studio.db} a={compare.a} {...(compare.b === undefined ? {} : { b: compare.b })} revisions={revisions} artwork={studio.artwork} models={models} frozen={frozenRecords} onClose={() => setCompare(undefined)} />}
     </div>

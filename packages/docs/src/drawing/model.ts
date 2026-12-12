@@ -33,6 +33,7 @@ import {
   buildGraph,
   findConnector,
   findMechanical,
+  foldParts,
   findPcba,
   pcbaName,
   findWire,
@@ -136,6 +137,8 @@ export interface DrawingMeta {
    * the top left of this drawing. Absent: off.
    */
   cutawayOnSheet?: true;
+  /** Set only by a host rendering a previously released drawing without hardware rows. */
+  legacyHardware?: true;
   /**
    * How the build sheet, BOM and continuity spec print for this design
    * — kept here because this sidecar is already the
@@ -383,6 +386,8 @@ export interface Drawing {
   bands?: 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8;
   /** today's sheet with the cable cutaway put back (`DrawingMeta.cutawayOnSheet`) */
   cutawayOnSheet?: true;
+  /** Set only by a host rendering a previously released drawing without hardware rows. */
+  legacyHardware?: true;
   /** plugs with no face and no side view, drawn by their end view beside the pin map; absent = none */
   endViews?: DrawingPlug[];
   /** pins bonded on a face that are not ground, as the pin map prints them at that face's side ("[P1] 4"); absent = none */
@@ -1596,6 +1601,29 @@ export function deriveDrawing(design: CableDesign, db: Db, meta: DrawingMeta = {
         const at = Math.round(((k + 1) / (perSegment.get(i.segment)! + 1)) * 1000) / 1000;
         inlineParts.push({ instance: i.id, def: i.def, segment: i.segment, at, n, ...(i.partNumber === undefined ? {} : { partNumber: i.partNumber }) });
       }
+    }
+  }
+  // Match the physical parts fold, including shells attached to plugs and hardware attached
+  // to shells. Keep the fitted instances visible together even when they come preassembled.
+  if (bands8 && !meta.legacyHardware && design.instances.mechanical?.length) {
+    const mechanical = new Map(design.instances.mechanical.map((m) => [m.id, m]));
+    const hardware = new Map<string, { material: string; refs: string[]; qty: number }>();
+    for (const part of foldParts(design, db).folds) {
+      if (part.category !== 'hardware' && part.category !== 'shell') continue;
+      const def = findMechanical(db, part.def);
+      if (def?.mould !== undefined) continue;
+      for (const id of part.instances) {
+        if (breakoutMolds.has(id)) continue;
+        const material = meta.materials?.[id] ?? def?.partNumber ?? def?.label ?? part.def;
+        const key = JSON.stringify([part.def, material]);
+        const line = hardware.get(key) ?? { material, refs: [], qty: 0 };
+        line.refs.push(id.toUpperCase());
+        line.qty += mechanical.get(id)!.qty;
+        hardware.set(key, line);
+      }
+    }
+    for (const { material, refs, qty } of hardware.values()) {
+      bom.push({ n: bom.length + 1, reference: refs.join(', '), material, qty: String(qty) });
     }
   }
   // discrete parts: referenced by designator, named plainly ("180 Ω

@@ -67,10 +67,10 @@ function summary(response: ApiResponse | { status: number; body?: unknown; bytes
 }
 
 /** Run the session; returns every step's answer and the catalog it ends with. */
-export async function writeScenario(backend: WriteBackend): Promise<{ log: string[]; exported: CatalogExport }> {
+export async function writeScenario(backend: WriteBackend, user?: ApiRequest['user']): Promise<{ log: string[]; exported: CatalogExport }> {
   const deps: WorkbenchDeps = { ...backend.deps, ...fixed };
   const log: string[] = [];
-  const send = backend.transport?.call ?? ((request: ApiRequest) => handleWorkbenchRequest(request, deps));
+  const send = backend.transport?.call ?? ((request: ApiRequest) => handleWorkbenchRequest(user ? { ...request, user } : request, deps));
   const call = async (label: string, request: ApiRequest, status: number): Promise<ApiResponse> => {
     const response = await send(request);
     log.push(`${label}: ${summary(response)}`);
@@ -155,7 +155,7 @@ export async function writeScenario(backend: WriteBackend): Promise<{ log: strin
       ? await backend.transport.depiction({ method: 'POST', path: '/api/depictions/de9-female/mating-face', json: upload })
       : await handleDepictionRequest(
           { method: 'POST', path: '/api/depictions/de9-female/mating-face', contentType: 'application/json', raw: new TextEncoder().encode(JSON.stringify(upload)) },
-          transactingDepictionDeps(backend.depictionDeps, deps),
+          transactingDepictionDeps(backend.depictionDeps, deps, user),
         );
   log.push(`artwork: ${artwork.status}`);
   expect(artwork.status, JSON.stringify('body' in artwork ? artwork.body : '')).toBe(201);

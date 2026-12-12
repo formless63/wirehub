@@ -9,6 +9,8 @@ coverage/
 .cache/
 .pnpm-store/
 .eslintcache
+__pycache__/
+*.py[cod]
 
 # --- secrets and local configuration --------------------------------------
 # .env holds credentials (see .env.example); never committed

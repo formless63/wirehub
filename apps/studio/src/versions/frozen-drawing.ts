@@ -7,7 +7,8 @@
 
 import type { DrawingAdapter, DrawingSidecar } from '@wirehub/editor-react';
 import type { DrawingMeta } from '@wirehub/docs';
-import type { FrozenDrawing } from '@wirehub/model';
+import type { DesignVersionFile, FrozenDrawing } from '@wirehub/model';
+import { workbenchDrawings } from '../persistence.browser.ts';
 
 async function assetDataUri(base: string, asset: string): Promise<string | undefined> {
   try {
@@ -25,23 +26,33 @@ async function assetDataUri(base: string, asset: string): Promise<string | undef
   }
 }
 
-/** `live` still answers the organisation's test defaults; the meta and photo are the frozen ones. */
-export function frozenDrawings(live: DrawingAdapter, frozen: FrozenDrawing, rev: number, base = '/api'): DrawingAdapter {
+/** Only versions saved before criteria capture read current test defaults. */
+export function frozenDrawings(live: DrawingAdapter, frozen: FrozenDrawing | undefined, rev: number, criteria?: DesignVersionFile['testCriteria'], base = '/api'): DrawingAdapter {
+  if (!frozen && !criteria) return live;
   let photo: Promise<string | undefined> | undefined;
   const refused = { ok: false as const, message: `Rev ${rev}'s drawing details were saved with it.`, hint: 'Edit them on the working copy and save a new version.' };
   return {
     async load(designId) {
-      const now = await live.load(designId);
+      if (!frozen) return { ok: true, value: { meta: {}, testDefaults: criteria } };
+      const now = criteria === undefined ? await live.load(designId) : undefined;
+      const testDefaults = criteria ?? (now?.ok ? now.value.testDefaults : undefined);
       photo ??= frozen.photoAsset !== undefined ? assetDataUri(base, frozen.photoAsset) : Promise.resolve(frozen.photo);
       const shown = await photo;
       const value: DrawingSidecar = {
         meta: frozen.meta as DrawingMeta,
         ...(shown === undefined ? {} : { photo: shown }),
-        ...(now.ok && now.value.testDefaults !== undefined ? { testDefaults: now.value.testDefaults } : {}),
+        ...(testDefaults === undefined ? {} : { testDefaults }),
       };
       return { ok: true, value };
     },
     save: async () => refused,
     savePhoto: async () => refused,
   };
+}
+
+/** A dropdown selection must never advance the ETag of the open working drawing. */
+export async function revisionSidecar(file: DesignVersionFile): Promise<DrawingSidecar> {
+  const reader = frozenDrawings(workbenchDrawings(), file.drawing, file.rev, file.testCriteria ?? file.release?.archive?.testCriteria ?? file.approval?.archive?.testCriteria);
+  const result = await reader.load(file.designId);
+  return result.ok ? result.value : { meta: {} };
 }

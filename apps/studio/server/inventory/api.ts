@@ -7,7 +7,8 @@
  * Every write raises the `inventory.changed` webhook event.
  */
 
-import { versionDb, workingDiffers, type CableDesign, type Db } from '@wirehub/model';
+import { createHash } from 'node:crypto';
+import { stableJson, versionDb, workingDiffers, type CableDesign, type Db } from '@wirehub/model';
 import type { ModuleRegistry } from '@wirehub/modules';
 
 import type { ApiResponse } from '../api.ts';
@@ -16,16 +17,20 @@ import type { StudioUser } from '../me.ts';
 import type { Awaitable } from '../storage/change-set.ts';
 import type { EventHub } from '../events.ts';
 import type { DomainEvent } from '../webhooks/events.ts';
+import type { DrawingStore } from '../drawings.ts';
+import { resolveVariant, selection, variantDesign, type Selection } from './variant.ts';
 import { adjust, completeUnits, consume, createLocation, deleteLocation, editLot, giveBack, move, receive, recordBatch, release, reserve, updateLocation, type BatchInput, type LotPatch } from './engine.ts';
 import { deriveRequirement, shortage, type BuildRequirement } from './requirements.ts';
 import type { InventoryStore } from './store.ts';
 import { massEstimateOf, withMassEstimates } from './mass.ts';
 import { OFFER_ROUTES, buildSourcing, convertedCost, handleOffers, planningTotal } from '../sourcing/api.ts';
+import { purchasing } from '../sourcing/purchasing.ts';
 import type { OfferStore } from '../sourcing/offers.ts';
 import { BASE_UNIT, DIMENSIONS, ITEM_KINDS, InventoryError, UNITS, defaultDimension, itemKey, toBase, versionTag, type Allowance, type Dimension, type ItemKind, type ItemRef, type Lot, type Measured } from './types.ts';
 
 export const INVENTORY_ROUTES = [
   'GET    /api/inventory',
+  'GET    /api/inventory/purchasing',
   'POST   /api/inventory/locations',
   'PATCH  /api/inventory/locations/:id',
   'DELETE /api/inventory/locations/:id',
@@ -51,6 +56,7 @@ export const INVENTORY_ROUTES = [
 ] as const;
 
 export interface InventoryDeps extends AssemblyDeps {
+  drawings?: DrawingStore;
   inventory?: InventoryStore;
   /** dated supplier offers (`sourcing/offers.ts`); absent → `/offers` answers 501 and builds carry no offer prices */
   offers?: OfferStore;
@@ -189,24 +195,35 @@ async function savedRevFor(deps: InventoryDeps, designId: string, rev: number | 
   return rev;
 }
 
-async function requirementFor(deps: InventoryDeps, designId: string, buildQty: number, allowance: Allowance, rev: number | undefined, explode: boolean): Promise<{ requirement: BuildRequirement; db: Db; design: CableDesign }> {
+async function requirementFor(deps: InventoryDeps, designId: string, buildQty: number, allowance: Allowance, rev: number | undefined, explode: boolean, pick?: Selection): Promise<{ buildVariant?: ReturnType<typeof resolveVariant>; requirement: BuildRequirement; db: Db; design: CableDesign; previewHash: string; changedAt?: string }> {
   if (!RECORD_ID.test(designId)) throw new InventoryError(400, `'${designId}' is not a design id.`);
   if (!(buildQty > 0) || buildQty > 100_000 || !Number.isInteger(buildQty)) throw new InventoryError(400, 'qty is a whole number from 1.');
   const live = await deps.loadDb();
   let design: CableDesign | undefined;
   let db = live;
+  let changedAt: string | undefined;
+  let definitions: unknown;
+  let lengths: unknown;
   if (rev === undefined) design = await deps.designs.read(designId);
   else {
     const file = await deps.versions?.read(designId, rev);
     if (file !== undefined) {
       design = { ...file.design, id: designId };
       db = versionDb(file.definitions, live);
+      definitions = file.definitions;
+      lengths = file.drawing?.meta.lengths;
+      changedAt = file.history.filter(e => e.action === 'save' || e.action === 'edit').at(-1)?.at ?? file.savedAt;
     }
   }
   if (design === undefined) throw new InventoryError(404, rev === undefined ? `There is no design '${designId}'.` : `'${designId}' has no saved Rev ${rev}.`);
+  if (pick && rev === undefined) lengths = (await deps.drawings?.read(designId))?.meta.lengths;
+  const buildVariant = pick && resolveVariant(live, design, pick, lengths, db);
+  if (buildVariant) design = variantDesign(design, buildVariant);
   db = await withDesignLibrary(deps, design, db);
   // a design kept in stock reads its own route: the library of designs, for sub-assembly hints
-  return { requirement: deriveRequirement(design, db, buildQty, allowance, { explode }), db, design };
+  const requirement = deriveRequirement(design, db, buildQty, allowance, { explode });
+  const previewHash = createHash('sha256').update(stableJson({ rev, design, definitions, requirement, explode, buildVariant })).digest('hex');
+  return { buildVariant, requirement, db, design, previewHash, changedAt };
 }
 
 async function itemExists(deps: InventoryDeps, item: ItemRef): Promise<{ label: string; dim: Dimension } | undefined> {
@@ -324,6 +341,19 @@ async function inventoryRequest(request: InventoryRequest, deps: InventoryDeps, 
     return found.dim;
   };
   try {
+    if (head === 'purchasing' && id === undefined) {
+      const bad = allow('GET');
+      if (bad !== undefined) return bad;
+      const [data, offers, db] = await Promise.all([
+        store.read(async tx => ({ reservations: await tx.reservations({}), lots: await tx.lots({}) })),
+        deps.offers?.list(),
+        deps.loadDb(),
+      ]);
+      const lines = purchasing(data.reservations, data.lots, offers ?? [], db, new Date().toISOString().slice(0, 10));
+      const labels = await labelsFor(deps, lines.flatMap(line => line.origins.map(o => ({ kind: 'designs', id: o.design }))));
+      return ok({ lines, labels });
+    }
+
     if (head === undefined) {
       const bad = allow('GET');
       if (bad !== undefined) return bad;
@@ -487,6 +517,8 @@ async function inventoryRequest(request: InventoryRequest, deps: InventoryDeps, 
       const bad = allow('POST');
       if (bad !== undefined) return bad;
       const body = bodyOf(request.body);
+      if ('product' in body || 'variant' in body || 'buildVariant' in body || 'lengthMm' in body)
+        return fail(400, 'Finish a Lineup build from its reservation to preserve the selected variant.');
       if (!RECORD_ID.test(id) || (await deps.designs.read(id)) === undefined) return fail(404, `There is no design '${id}'.`);
       const rev = await savedRevFor(deps, id, number(body, 'rev'));
       const input = batchInputOf(body);
@@ -502,25 +534,30 @@ async function inventoryRequest(request: InventoryRequest, deps: InventoryDeps, 
       const revText = query.get('rev');
       const rev = revText === null || revText === '' ? undefined : Number(revText);
       if (rev !== undefined && !Number.isInteger(rev)) return fail(400, 'rev is a revision number.');
-      const { requirement, db, design } = await requirementFor(deps, id, qty, allowanceOf(query), rev, query.get('explode') === '1');
+      if (query.has('lengthMm') || query.getAll('product').length > 1 || query.getAll('variant').length > 1)
+        return fail(400, 'Select one product and variant. Length comes from Lineup.');
+      const pick = selection(query.get('product') ?? undefined, query.get('variant') ?? undefined);
+      const { requirement, db, design, previewHash, changedAt, buildVariant } = await requirementFor(deps, id, qty, allowanceOf(query), rev, query.get('explode') === '1', pick);
       const view = await store.read(async (tx) => {
         const lotsByItem = new Map<string, Lot[]>();
         for (const line of requirement.lines) lotsByItem.set(itemKey(line.item), await tx.lots({ item: line.item }));
         const open = await tx.reservations({ design: id, status: 'open' });
-        return { lotsByItem, body: { ...requirement, lines: shortage(requirement, lotsByItem, open), reservations: open, locations: await tx.locations(), batches: await tx.batches({ item: { kind: 'designs', id }, limit: 20 }) } };
+        const lines = shortage(requirement, lotsByItem, open);
+        const feasible = lines.length ? lines.reduce((n, line) => Math.min(n, line.feasible ?? 0), requirement.buildQty) : 0;
+        return { lotsByItem, body: { ...requirement, lines, feasible, reservations: open, locations: await tx.locations(), batches: await tx.batches({ item: { kind: 'designs', id }, limit: 20 }) } };
       });
       // one unit's derived mass, beside what batches measured (an estimate; never in an export)
       const massEstimate = massEstimateOf(design, db);
       const batches = await withMassEstimates(deps, view.body.batches);
       // optional: cost from lot costs and dated offers, and where cut stock goes (never a gate)
       const today = new Date().toISOString().slice(0, 10);
-      const sourcing = await buildSourcing(view.body.lines, requirement, view.lotsByItem, deps.offers, db, today);
+      const { sourcing, sources, offersUnavailable } = await buildSourcing(view.body.lines, requirement, view.lotsByItem, deps.offers, db, today);
       // beside the stock cost: the planning cost the BOM and the lineup show, at this quantity
       const planning = sourcing === undefined ? undefined : await planningTotal(design, db, qty, deps.offers, today);
       // one total in one currency, when a module offers a conversion (the base holds no rates)
       const converted = sourcing === undefined ? undefined : convertedCost(deps.modules, sourcing.totals, design, db);
       const revisions = (await deps.versions?.revisions(id)) ?? [];
-      return ok({ ...view.body, batches, massEstimate, revisions, ...(sourcing === undefined ? {} : { sourcing: { ...sourcing, ...(converted === undefined ? {} : { converted }), ...(planning === undefined ? {} : { planning }) } }) });
+      return ok({ ...view.body, buildVariant, batches, massEstimate, revisions, previewHash, changedAt, sources, offersUnavailable, ...(sourcing === undefined ? {} : { sourcing: { ...sourcing, ...(converted === undefined ? {} : { converted }), ...(planning === undefined ? {} : { planning }) } }) });
     }
 
     if (head === 'offers') return await handleOffers(method, id, query, request.body, deps.offers, actor, new Date().toISOString());
@@ -539,10 +576,29 @@ async function inventoryRequest(request: InventoryRequest, deps: InventoryDeps, 
         const rev = number(body, 'rev');
         const label = text(body, 'label', 200);
         const prefer = text(body, 'prefer', 20);
-        const { requirement } = await requirementFor(deps, design, number(body, 'qty') ?? 1, allowanceOf(body), rev, body['explode'] === true);
-        // a working copy that is its latest saved revision builds to that revision
-        const pinned = rev ?? (await savedRevOfWorking(deps, design));
-        const reservation = await store.transact(actor, (tx) => reserve(tx, requirement, { partial: body['partial'] !== false, ...(pinned === undefined ? {} : { rev: pinned }), ...(label === undefined ? {} : { label }), ...(prefer === undefined ? {} : { prefer }) }));
+        if ('lengthMm' in body || 'buildVariant' in body) return fail(400, 'Select the variant in Lineup. Its length comes from the catalog.');
+        const pick = 'product' in body || 'variant' in body ? selection(text(body, 'product', 200, true), text(body, 'variant', 200, true)) : undefined;
+        const { requirement, previewHash, changedAt, buildVariant } = await requirementFor(deps, design, number(body, 'qty') ?? 1, allowanceOf(body), rev, body['explode'] === true, pick);
+        const repeat = text(body, 'repeatBatch', 20);
+        const draft = body['draft'] === true;
+        if (draft && rev !== undefined) return fail(400, 'Choose a draft or a saved revision.');
+        // Only legacy callers can implicitly pin a working copy to a matching save.
+        const pinned = draft || pick ? rev : rev ?? (await savedRevOfWorking(deps, design));
+        const reservation = await store.transact(actor, async tx => {
+          // Verify and store the exact snapshot used to compute the material requirements.
+          // Never resolve another product (or silently fall back to the base) at allocation.
+          if ((buildVariant || repeat || body['previewHash'] !== undefined) && body['previewHash'] !== previewHash)
+            throw new InventoryError(409, 'The build changed. Review the refreshed parts before reserving.');
+          if (repeat) {
+            const batch = await tx.batch(repeat);
+            if (!batch || batch.item.kind !== 'designs' || batch.item.id !== design || rev === undefined || batch.rev !== rev || batch.buildVariant?.hash !== buildVariant?.hash)
+              throw new InventoryError(409, 'The batch does not match this revision and variant. Review the new plan before reserving.');
+            const source = batch.reservation ? (await tx.reservation(batch.reservation))?.createdAt : batch.at;
+            if (!source || !changedAt || Date.parse(changedAt) > Date.parse(source))
+              throw new InventoryError(409, 'This batch has no matching unchanged save. Choose a prototype instead.');
+          }
+          return reserve(tx, requirement, { buildVariant, partial: body['partial'] !== false, ...(pinned === undefined ? {} : { rev: pinned }), ...(label === undefined ? {} : { label }), ...(prefer === undefined ? {} : { prefer }) });
+        });
         return ok({ reservation }, 201, { headers: { etag: versionTag(reservation) }, events: changed('reservation', reservation.id, 'reserved', { design, buildQty: reservation.buildQty, lines: reservation.lines.length }) });
       }
       if (!ID.test(id)) return fail(404, `There is no reservation '${id}'.`);
@@ -582,6 +638,8 @@ async function inventoryRequest(request: InventoryRequest, deps: InventoryDeps, 
       }
       if (action === 'complete') {
         const input = batchInputOf(body);
+        const exception = text(body, 'materialException', 500);
+        if (exception) input.materialException = exception;
         const done = await store.transact(actor, (tx) => completeUnits(tx, id, input, ifMatch));
         return ok(done, 200, { headers: { etag: versionTag(done.reservation) }, events: changed('batch', done.batch.id, 'completed', { design: done.reservation.design, reservation: id, units: done.batch.units, failed: done.batch.failed, unitsDone: done.reservation.unitsDone ?? 0, status: done.reservation.status }) });
       }
@@ -609,6 +667,8 @@ async function inventoryRequest(request: InventoryRequest, deps: InventoryDeps, 
       const body = bodyOf(request.body);
       const item = itemOf(body['item']);
       if ((await itemExists(deps, item)) === undefined) return fail(422, `There is no ${item.kind} record '${item.id}'.`);
+      if (item.kind === 'designs' && ('product' in body || 'variant' in body || 'buildVariant' in body || 'lengthMm' in body))
+        return fail(400, 'Finish a Lineup build from its reservation to preserve the selected variant.');
       const variant = text(body, 'variant', 64);
       const revIn = number(body, 'rev');
       const rev = revIn === undefined ? undefined : item.kind === 'designs' ? await savedRevFor(deps, item.id, revIn) : undefined;

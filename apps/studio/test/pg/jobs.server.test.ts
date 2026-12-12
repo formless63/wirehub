@@ -73,6 +73,41 @@ describePg('jobs on Postgres', () => {
     return { handle, orgId, blobs, cache, deps };
   }
 
+  it('fences a late worker before and after lease reconciliation', async () => {
+    const { executeJob } = await import('../../server/jobs/service.ts');
+    const { pgJobStore } = await import('../../server/pg/jobs.ts');
+    const { inOrg } = await import('../../server/pg/db.ts');
+    const { handle, orgId } = await starterOrg(database, 'leases');
+    try {
+      const store = pgJobStore(handle.db, orgId);
+      const events: string[] = [];
+      const { id } = await store.create('import', {});
+      const run = await executeJob(store, {
+        async import({ step, cancelled }) {
+          await step('started');
+          await inOrg(handle.db, orgId, async (tx) => {
+            await sql`UPDATE studio.job_run SET lease_until = now() - interval '1 second' WHERE id = ${id}::uuid`.execute(tx);
+          });
+          await store.renew!(id);
+          await step('expired');
+          if (await cancelled?.()) events.push('expired');
+          if (await store.finish(id, { result: {} })) events.push('finished');
+          if (await store.fail(id, 'late failure')) events.push('failed');
+          for (const interrupted of await store.reconcile!()) events.push(interrupted.id);
+          await step('interrupted');
+          return { result: {}, files: [{ path: 'late', status: 'new' }] };
+        },
+      }, id, (line) => events.push(line), () => { events.push('notified'); });
+      expect(events).toEqual(['expired', id]);
+      expect(run).toMatchObject({ status: 'interrupted', steps: [{ text: 'started' }] });
+      expect(await store.fail(id, 'still late')).toBe(false);
+      expect(await store.files(id)).toEqual([]);
+      expect(await store.get(id)).toEqual(run);
+    } finally {
+      await handle.close();
+    }
+  }, 120_000);
+
   it('runs an import in process with the same plan, answers and catalog as the file backend', async () => {
     const { exampleRegistry } = await import('../fixtures/example-importer.ts');
     const { importScenario } = await import('../jobs-scenario.ts');

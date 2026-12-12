@@ -14,6 +14,7 @@
  */
 
 import type { DepictionSource } from '@wirehub/layout';
+import type { DrawingArtData } from '@wirehub/model';
 
 import type { PaperId, TitleBlockStandard } from '../frame/paper.ts';
 import type { FaceArt } from './faces.ts';
@@ -196,6 +197,29 @@ export interface BrandFont {
 }
 
 const registered: DrawingArt[] = [];
+let dataArt: readonly DrawingArt[] = registered;
+
+/**
+ * Scope the four catalog art lookups to one synchronous render. An empty snapshot
+ * preserves the absence of artwork. Legacy callers without one use the registry.
+ * Branding, fonts, label templates and depiction sources always stay registered.
+ */
+export function withSnapshotArt<T>(data: DrawingArtData | undefined, render: () => T): T {
+  const previous = dataArt;
+  if (data === undefined) dataArt = registered;
+  else {
+    const { faces, plugs, profiles, cutaways } = data;
+    const snapshot = { faces, plugs, profiles, cutaways };
+    const problems = drawingArtProblems(snapshot);
+    if (problems.length) throw new Error(problems.join(' '));
+    dataArt = [snapshot as DrawingArt];
+  }
+  try {
+    return render();
+  } finally {
+    dataArt = previous;
+  }
+}
 
 /** Register drawing art; returns the function that takes it out again. */
 export function registerDrawingArt(art: DrawingArt): () => void {
@@ -208,31 +232,31 @@ export function registerDrawingArt(art: DrawingArt): () => void {
 
 /** The registered traced face for a connector id (the first registration to have one). */
 export function registeredFace(id: string): FaceArt | undefined {
-  for (const art of registered) if (art.faces?.[id] !== undefined) return art.faces[id];
+  for (const art of dataArt) if (art.faces?.[id] !== undefined) return art.faces[id];
   return undefined;
 }
 
 export function registeredFaceIds(): string[] {
-  return [...new Set(registered.flatMap((art) => Object.keys(art.faces ?? {})))].sort();
+  return [...new Set(dataArt.flatMap((art) => Object.keys(art.faces ?? {})))].sort();
 }
 
 export function registeredPlug(id: string): FaceArt | undefined {
-  for (const art of registered) if (art.plugs?.[id] !== undefined) return art.plugs[id];
+  for (const art of dataArt) if (art.plugs?.[id] !== undefined) return art.plugs[id];
   return undefined;
 }
 
 export function registeredPlugIds(): string[] {
-  return [...new Set(registered.flatMap((art) => Object.keys(art.plugs ?? {})))].sort();
+  return [...new Set(dataArt.flatMap((art) => Object.keys(art.plugs ?? {})))].sort();
 }
 
 /** The registered side view under an id (the first registration to have one). */
 export function registeredProfile(id: string): ProfileArt | undefined {
-  for (const art of registered) if (art.profiles?.[id] !== undefined) return art.profiles[id];
+  for (const art of dataArt) if (art.profiles?.[id] !== undefined) return art.profiles[id];
   return undefined;
 }
 
 export function registeredCutaway(wireId: string): CutawayArt | undefined {
-  for (const art of registered) if (art.cutaways?.[wireId] !== undefined) return art.cutaways[wireId];
+  for (const art of dataArt) if (art.cutaways?.[wireId] !== undefined) return art.cutaways[wireId];
   return undefined;
 }
 

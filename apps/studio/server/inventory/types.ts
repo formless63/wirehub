@@ -130,7 +130,26 @@ export interface Allocation {
   returned: number;
 }
 
+export interface ReservedCut {
+  /** Unit and piece number within this stock line. A missing lot means no reel fit. */
+  id: string;
+  unit: number;
+  lot?: string;
+  qty: number;
+  issued: number;
+  /** Pre-issued material returned before completion, no longer covering this cut. */
+  returned?: number;
+  batch?: string;
+  failed?: boolean;
+}
+
 export interface ReservationLine {
+  /** Absent on old reservations and material counted by quantity. */
+  cuts?: ReservedCut[];
+  unknown?: string;
+  /** Issued quantity already credited to batches for a non-cut or legacy line. */
+  credited?: number;
+  exceptions?: { batch: string; reason: string; missing: number; unknown?: string }[];
   item: ItemRef;
   dim: Dimension;
   label: string;
@@ -143,7 +162,23 @@ export interface ReservationLine {
   released?: boolean;
 }
 
+/** Identifies a lineup row at planning time, including any length override. */
+export interface BuildVariant {
+  product: string;
+  variant: string;
+  sku?: string;
+  label: string;
+  options?: Record<string, string>;
+  trunk: string;
+  lengthMm: number;
+  trunkMm: number;
+  drawingSuffix?: string;
+  overallMm?: number;
+  hash: string;
+}
+
 export interface Reservation {
+  buildVariant?: BuildVariant;
   id: string;
   design: string;
   /** a saved revision; absent = the working copy at the time */
@@ -175,6 +210,7 @@ export interface Measured {
  * the ledger; what it consumed and the stock it produced are ledger movements carrying its id.
  */
 export interface Batch {
+  buildVariant?: BuildVariant;
   id: string;
   item: ItemRef;
   /** the design revision built (from the reservation) */

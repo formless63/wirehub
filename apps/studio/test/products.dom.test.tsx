@@ -6,7 +6,8 @@ import { join } from 'node:path';
 import { QueryClient } from '@tanstack/react-query';
 import { createMemoryHistory } from '@tanstack/react-router';
 import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
-import type { ProductFamily } from '@wirehub/model';
+import { matchingVariants, variantCsv } from '../src/routes/product-search.ts';
+import { lineupRows, type ProductFamily } from '@wirehub/model';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { handleWorkbenchRequest, type WorkbenchDeps } from '../server/api.ts';
@@ -15,7 +16,7 @@ import { memoryWriteBackend } from './storage-contract/writes.ts';
 import { pickOption } from './ui-helpers.ts';
 
 const { App } = await import('../src/App.tsx');
-const { createStudioRouter } = await import('../src/router.tsx');
+const { createStudioRouter, parseStudioSearch } = await import('../src/router.tsx');
 const { registry } = await import('../src/modules.browser.ts');
 
 const DATA = join(process.cwd(), '..', '..', 'packages', 'catalog', 'data');
@@ -178,4 +179,94 @@ describe('products', () => {
       expect([...results].map((r) => r.getAttribute('data-value')).sort()).toEqual(['cable:dc-led-lead', 'cable:dc-pigtail-lead']);
     });
   });
+});
+
+it('filters by product aliases and option values, keeping saved revision zero in every shortcut', async () => {
+  await serve();
+  const original = globalThis.fetch;
+  globalThis.fetch = async (url, init) => {
+    const response = await original(url, init);
+    if (!String(url).endsWith('/api/lineup')) return response;
+    const data = await response.json();
+    data.rows[0].releasedRev = 0;
+    data.rows[0].releasedLabel = 'Rev A';
+    return Response.json(data);
+  };
+  mount('/products?tab=lineup');
+  const table = await screen.findByTestId('lineup');
+  await within(table).findByText('Indicator lead');
+  const filter = screen.getByLabelText('Filter variants');
+  fireEvent.change(filter, { target: { value: 'Power red' } });
+  expect(within(table).queryByText('Indicator lead')).toBeNull();
+  fireEvent.change(filter, { target: { value: 'Power black' } });
+  const href = (label: string) => screen.getByRole('link', { name: label }).getAttribute('href')!;
+  const revision = new URL(href('Rev A'), 'https://example.test');
+  expect(revision.pathname).toBe('/cables/dc-led-lead');
+  expect(parseStudioSearch(revision.search)).toEqual({ view: 'documents', rev: '0' });
+  fireEvent.click(screen.getByRole('checkbox', { name: 'Select Indicator lead · CBL-00090-01' }));
+  expect(screen.getByText('CSV · 1 selected')).toBeTruthy();
+  fireEvent.click(screen.getByRole('button', { name: 'Open actions for Indicator lead' }));
+  await screen.findByText('Plan build');
+  expect(href('Plan build')).toMatch(/dc-led-lead.*planRev=0/);
+  expect(href('Plan build')).toContain('planProduct=dc-leads');
+  expect(href('Plan build')).toContain('planVariant=led');
+  expect(href('Design tests')).toMatch(/units.*design=dc-led-lead.*rev=0/);
+  expect(href('Variant units')).toContain('product=dc-leads');
+  expect(href('Variant units')).toContain('variant=led');
+  expect(href('Package')).toBe('/api/repro/designs/dc-led-lead/0/package');
+  expect(href('Compare versions')).toContain('panel=versions');
+  expect(screen.getAllByRole('link', { name: 'History' }).some(link => link.getAttribute('href')?.includes('panel=changes'))).toBe(true);
+});
+
+it('copies a variant for a quick tweak without duplicating its number or saving automatically', async () => {
+  await serve();
+  mount('/products/dc-leads');
+  fireEvent.click(await screen.findByRole('button', { name: 'Edit product…' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Copy variant' }));
+  expect((screen.getByLabelText('Variant 2 number') as HTMLInputElement).value).toBe('');
+  expect(screen.getByRole('combobox', { name: 'Variant 2 Colour' }).textContent).toContain('Black');
+  const result = await handleWorkbenchRequest({ method: 'GET', path: '/api/products/dc-leads' }, deps);
+  expect((result.body as {product: ProductFamily}).product.variants).toHaveLength(1);
+});
+
+it('keeps formula-like labels inert in selected-row CSV and preserves the original catalog', () => {
+  const rows = lineupRows([LEADS]);
+  const row = { ...rows[0]!, variantLabel: '=1+1', aliases: [' @sum'], options: { hint: '+one,two' } };
+  const csv = variantCsv([row]);
+  expect(csv).toContain("'=1+1");
+  expect(csv).toContain("' @sum");
+  expect(csv).toContain("'+one,two");
+  expect(row.variantLabel).toBe('=1+1');
+});
+
+it('selects a range in displayed order and includes hidden selections in the CSV count', async () => {
+  await serve();
+  const current = await handleWorkbenchRequest({ method: 'GET', path: '/api/products' }, deps);
+  const product = { ...LEADS, variants: ['first', 'second', 'third'].map((label, i) => ({
+    id: label, label, design: 'dc-led-lead', lengthMm: 300 + 100 * i,
+  })) };
+  const result = await handleWorkbenchRequest({ method: 'PUT', path: '/api/products', body: { products: [product] }, headers: { 'if-match': current.headers?.ETag ?? '' } }, deps);
+  expect(result.status).toBe(200);
+  mount('/products/dc-leads');
+  const table = await screen.findByTestId('lineup');
+  fireEvent.click(within(table).getByRole('checkbox', { name: /^Select first\b/ }));
+  fireEvent.click(within(table).getByRole('checkbox', { name: /^Select third\b/ }), { shiftKey: true });
+  expect(screen.getByText('CSV · 3 selected')).toBeTruthy();
+  fireEvent.change(screen.getByLabelText('Filter variants'), { target: { value: 'second' } });
+  expect(screen.getByText('2 selected outside filter')).toBeTruthy();
+  expect(screen.getByText('CSV · 3 selected')).toBeTruthy();
+});
+
+it('gives an exact scanned variant number priority over a family pattern or alias', () => {
+  const rows = lineupRows([{ ...LEADS, variants: ['34', '36', '38', '40'].map(n => ({
+    id: 'size-' + n, design: 'dc-led-lead', partNumber: 'CBL-00090-' + n,
+  })) }]);
+  const matched = (query: string) => matchingVariants(rows, query, new Map()).map(row => row.variant);
+  expect(matched('CBL-00090-36')).toEqual(['size-36']);
+  expect(matched('cbl0009036')).toEqual(['size-36']);
+  expect(matched('CBL 00090 36')).toEqual(['size-36']);
+  expect(matched('CBL-00090-39')).toEqual([]);
+  expect(matched('CBL-00090-3X')).toEqual(['size-34', 'size-36', 'size-38']);
+  expect(matched('CBL00012')).toHaveLength(4);
+  expect(matched('Power leads')).toHaveLength(4);
 });

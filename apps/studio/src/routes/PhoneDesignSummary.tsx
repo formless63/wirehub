@@ -6,7 +6,7 @@
 
 import { Link } from '@tanstack/react-router';
 import { findComponent, findConnector, findMechanical, findPcba, instanceName, lifecycleOf, pinBondsOf, terminalName, wireDisplayName } from '@wirehub/model';
-import { LifecycleChip } from '@wirehub/editor-react';
+import { LifecycleChip, sourceLabel, useIntegrationDetails } from '@wirehub/editor-react';
 import type { CableDesign, Db } from '@wirehub/model';
 import type { JSX, ReactNode } from 'react';
 
@@ -75,6 +75,7 @@ function mm(length: number | undefined): string {
 }
 
 export function PhoneDesignSummary({ design, db, id }: { design: CableDesign; db: Db; id: string }): JSX.Element {
+  const details = useIntegrationDetails();
   const parts = partRows(design, db);
   const segments = design.instances.segments;
   return (
@@ -158,7 +159,7 @@ export function PhoneDesignSummary({ design, db, id }: { design: CableDesign; db
           <ul className="m-0 flex list-none flex-col gap-1.5 p-0 text-sm" data-testid="phone-notes">
             {(design.notes ?? []).map((n, k) => (
               <li key={k} className="break-words">
-                {n}
+                {sourceLabel(n, details, 'note')}
               </li>
             ))}
           </ul>

@@ -11,11 +11,14 @@
  * exact image id the recorded run used (`pin.ts`). Nothing is approved or frozen to get here.
  */
 
+import { createHash } from 'node:crypto';
+import { artworkBlobName, versionArtwork, type DesignVersionFile } from '@wirehub/model';
 import { isDesignId } from '@wirehub/catalog';
-import { baseExport } from '@wirehub/docs';
+import { baseExport, resolveTestParameters } from '@wirehub/docs';
 
 import type { ApiRequest, ApiResponse, WorkbenchDeps } from '../api.ts';
-import { handleDocumentRequest } from '../documents.ts';
+import { documentRequest, loadRevision, renderContextOf, serveRevision } from '../documents.ts';
+import { effectiveTestDefaults } from '../settings.ts';
 import { versionInputs } from '../effective-inputs.ts';
 import { jobView } from '../jobs/api.ts';
 import type { JobKind, JobRun } from '../jobs/types.ts';
@@ -172,6 +175,38 @@ export async function handleReproRequest(request: ApiRequest, deps: WorkbenchDep
   return fail(404, 'There is nothing at that address.', REPRO_ROUTES.join('; '));
 }
 
+/** Files are content-addressed. The version maps every logical depiction name to its digest. */
+async function addSavedInputs(pkg: PackageBuilder, file: DesignVersionFile, deps: WorkbenchDeps): Promise<void> {
+  if (file.definitions.drawingArt !== undefined) pkg.json('inputs/drawing-art.json', file.definitions.drawingArt, 'input');
+  if (file.testCriteria !== undefined) pkg.json('inputs/test-criteria.json', file.testCriteria, 'input');
+  const blobs = new Set<string>();
+  for (const [record, files] of Object.entries(versionArtwork(file))) {
+    for (const [name, hash] of Object.entries(files)) {
+      const blob = artworkBlobName(name, hash);
+      if (blob === undefined) {
+        pkg.missing.push({ what: `depiction ${record}/${name}`, why: 'Invalid artwork reference' });
+        continue;
+      }
+      blobs.add(blob);
+    }
+  }
+  for (const blob of [...blobs].sort()) {
+    const bytes = await deps.versions?.readArtworkBlob?.(file.designId, blob);
+    const path = `inputs/depictions/${blob}`;
+    const sha256 = blob.split('.')[0]!;
+    if (bytes === undefined || createHash('sha256').update(bytes).digest('hex') !== sha256) {
+      pkg.missing.push({ what: path, sha256, why: bytes === undefined ? 'Saved artwork unavailable' : 'Artwork digest mismatch' });
+    } else pkg.add({ path, bytes, kind: 'input' });
+  }
+  const photo = file.drawing?.photoAsset;
+  if (photo !== undefined) {
+    const asset = await deps.assets?.get(photo);
+    if (asset === undefined || createHash('sha256').update(asset.bytes).digest('hex') !== photo) {
+      pkg.missing.push({ what: 'drawing photo', sha256: photo, why: 'Saved photo unavailable or changed' });
+    } else pkg.add({ path: `inputs/photos/${photo}`, bytes: asset.bytes, kind: 'input', mediaType: asset.record.mime });
+  }
+}
+
 /** `GET /api/repro/designs/:id/:rev/package`: a saved version with what it used and what was made from it. */
 async function designPackage(method: string, rest: string[], deps: WorkbenchDeps): Promise<ApiResponse> {
   const [id, revText, action, ...more] = rest;
@@ -180,22 +215,39 @@ async function designPackage(method: string, rest: string[], deps: WorkbenchDeps
   const rev = Number(revText);
   const file = await deps.versions?.read(id, rev);
   if (file === undefined) return fail(404, `'${id}' has no saved Rev ${rev}.`);
+  const archive = file.release?.archive ?? file.approval?.archive;
+  const top = slug(`${id}-rev${rev}`);
+  if (archive !== undefined) {
+    const bytes = await deps.versions?.readArtworkBlob?.(id, archive.sha256 + '.zip');
+    if (bytes === undefined || bytes.byteLength !== archive.size || digest(bytes) !== archive.sha256) {
+      return fail(503, 'The issued package is missing or does not match its recorded hash.', 'Restore the issued ZIP from backup and verify SHA-256 ' + archive.sha256 + '.');
+    }
+    const response = zipResponse(bytes, top + '-issued.zip');
+    response.headers['x-wirehub-package'] = 'issued';
+    response.headers['x-wirehub-sha256'] = archive.sha256;
+    return response;
+  }
+  const { bytes } = await buildDesignPackage(deps, file, false);
+  const response = zipResponse(bytes, top + '-package.zip');
+  response.headers['x-wirehub-package'] = 'regenerated';
+  return response;
+}
+
+const digest = (bytes: Uint8Array) => createHash('sha256').update(bytes).digest('hex');
+
+/** Assemble the same portable package for regeneration or issue. The ZIP records the release
+ * before its own digest is attached. An issued render never reads or populates a live cache. */
+async function buildDesignPackage(deps: WorkbenchDeps, file: DesignVersionFile, issuing: boolean) {
+  const { designId: id, rev } = file;
   const pkg = new PackageBuilder();
   pkg.json('record/design-version.json', file);
   const inputs = await versionInputs(deps as Parameters<typeof versionInputs>[0], file);
   pkg.json('record/effective-inputs.json', inputs);
+  const captured = issuing || file.definitions.drawingArt !== undefined || file.testCriteria !== undefined;
+  if (captured) await addSavedInputs(pkg, file, deps);
 
-  // the documents a person would download for this revision (text exports, same functions as the toolbar)
-  for (const name of PACKAGE_EXPORTS.filter((id) => baseExport(id) !== undefined)) {
-    try {
-      const answer = await handleDocumentRequest('GET', ['api', 'designs', id, 'exports', name], new URLSearchParams({ rev: String(rev) }), deps as unknown as Parameters<typeof handleDocumentRequest>[3]);
-      const bytes = answer !== undefined && answer.status === 200 && 'bytes' in answer && answer.bytes !== undefined ? new Uint8Array(answer.bytes)
-        : answer !== undefined && answer.status === 200 && typeof answer.body === 'string' ? new TextEncoder().encode(answer.body) : undefined;
-      if (bytes !== undefined && bytes.byteLength > 0) pkg.add({ path: `documents/${name}`, bytes, kind: 'document' });
-    } catch {
-      // a design without wires has no wire list: nothing to add
-    }
-  }
+  // Some read-only package consumers expose only tool outputs and the version store.
+  const rendered = issuing || deps.loadDb !== undefined ? await addDocuments(pkg, deps, file, issuing, captured) : undefined;
 
   // the enclosure generations this revision pinned, and the device export made from it (never a newer one)
   const store = deps.toolOutputs;
@@ -221,6 +273,57 @@ async function designPackage(method: string, rest: string[], deps: WorkbenchDeps
     }
   }
   const top = slug(`${id}-rev${rev}`);
-  const zip = pkg.zip(top, { kind: 'design-version', design: id, rev, label: file.design.label, savedAt: file.savedAt }, `${file.design.label ?? id} — Rev ${rev}, saved ${file.savedAt}`, new Date().toISOString());
-  return zipResponse(zip, `${top}-package.zip`);
+  const at = issuing ? (file.release ?? file.approval)!.at : new Date().toISOString();
+  const label = file.release?.label ?? rendered?.label ?? 'Rev ' + rev;
+  const subject = { kind: 'design-version', design: id, rev, label: file.design.label, savedAt: file.savedAt, package: issuing ? 'issued' : 'regenerated', revisionLabel: label };
+  const bytes = pkg.zip(top, subject, `${file.design.label ?? id} — ${label}, ${issuing ? 'issued' : 'regenerated'} ${at}`, at);
+  return { bytes, missing: pkg.missing.length, testCriteria: rendered?.testCriteria };
+}
+
+async function addDocuments(pkg: PackageBuilder, deps: WorkbenchDeps, file: DesignVersionFile, issuing: boolean, captured: boolean) {
+  const { designId: id, rev } = file;
+  const names = PACKAGE_EXPORTS.filter((name) => baseExport(name) !== undefined).map((name) => 'exports/' + name);
+  if (captured) names.push('documents/drawing.svg');
+  if (issuing) names.push('documents/build-sheet.html', 'documents/bom.html', 'documents/test-spec.html', 'documents/labels.svg', 'exports/labels.csv');
+  // Bind the target even for a direct caller, before the store has accepted the new release.
+  const { documentCache, ...rest } = deps;
+  const store = deps.versions!;
+  const source = documentRequest({
+    ...rest, ...(!issuing && documentCache !== undefined ? { documentCache } : {}),
+    versions: { ...store, read: (key, n) => key === id && n === rev ? file : store.read(key, n) },
+  });
+  const loaded = await loadRevision(source, id, rev, file);
+  if ('status' in loaded) throw new Error('Cannot load saved manufacturing inputs');
+  const context = await renderContextOf(source, id, file);
+  const limits = issuing && file.testCriteria === undefined ? resolveTestParameters(loaded.drawing.test, await effectiveTestDefaults(source)) : undefined;
+  if (limits !== undefined) {
+    pkg.json('inputs/test-criteria.json', limits, 'input');
+    loaded.drawing = { ...loaded.drawing, test: limits };
+  }
+  if (issuing && file.drawing === undefined) pkg.json('inputs/drawing.json', { meta: loaded.drawing, photo: loaded.photo }, 'input');
+  for (const name of names) {
+    const path = 'documents/' + name.slice(name.indexOf('/') + 1);
+    try {
+      const result = await serveRevision(source, context, name, async () => loaded);
+      if (result.ok && result.doc.bytes.length > 0) {
+        pkg.add({ path, bytes: result.doc.bytes, kind: 'document', mediaType: result.doc.mediaType });
+      } else if (captured) {
+        const error = result.ok ? undefined : (result.response.body as { error?: string } | null)?.error;
+        pkg.missing.push({ what: path, why: error ?? 'Document produced no output' });
+      }
+    } catch {
+      if (captured) pkg.missing.push({ what: path, why: 'Document generation failed' });
+    }
+  }
+  return { label: context.label, testCriteria: limits };
+}
+
+/** Only for a new, validated release. The surrounding unit of work persists both or neither. */
+export async function issuedPackage(deps: WorkbenchDeps, file: DesignVersionFile) {
+  const { bytes, missing, testCriteria } = await buildDesignPackage(deps, file, true);
+  const archive = { sha256: digest(bytes), size: bytes.byteLength, missing, ...(testCriteria === undefined ? {} : { testCriteria }) };
+  const archived = file.release === undefined
+    ? { ...file, approval: { ...file.approval!, archive } }
+    : { ...file, release: { ...file.release, archive } };
+  return { archived, blob: archive.sha256 + '.zip', bytes };
 }

@@ -117,7 +117,25 @@
   justify-content: flex-end;
 }
 
-/* narrowed beside an open record: the name wraps to two lines */
+/* Keep the PN header aligned with its cells in the narrow record sidebar.
+   Browse widths on the colgroup must not push the name outside the panel. */
+.cs-lt.is-compact .cs-ui-dt-table {
+  table-layout: fixed;
+}
+.cs-lt.is-compact .cs-ui-dt-table th[data-col='pn'] {
+  width: 34%;
+}
+.cs-lt.is-compact .cs-ui-dt-table th[data-col='pick'] {
+  width: 36px;
+}
+.cs-lt.is-compact .cs-ui-dt-table td[data-col='name'] .cs-lt-text {
+  white-space: normal;
+  overflow-wrap: anywhere;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+}
+
 .cs-lt.is-compact .cs-ui-dt-table td[data-col='name'] {
   white-space: normal;
   line-height: 14px;

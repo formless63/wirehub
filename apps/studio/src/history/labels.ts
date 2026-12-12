@@ -1,3 +1,4 @@
+import { integrationLabel } from '../../../../packages/editor-react/src/integration-labels.ts';
 import { definitionNoun, parseSubject, type HistoryEntry, type HistoryTouch } from './types.ts';
 
 /** Readable names for the ids an entry carries (`names.ts` fills it from what the page loaded); an unknown id stays an id. */
@@ -199,7 +200,7 @@ function boardOf(touches: readonly HistoryTouch[]): string | undefined {
  * "Added 3 files", "Edited design Dc led lead +2 more", "Added board file for <board>". File hashes and ids
  * are counted, never shown; `names` turns ids into the records' labels where the page knows them.
  */
-export function historySummary(entry: HistoryEntry, names: RecordNames = NO_NAMES): string {
+export function historySummary(entry: HistoryEntry, names: RecordNames = NO_NAMES, details = false): string {
   const touches = entry.touches;
   let verb = verbOf(entry, touches);
   const seen = new Set<string>();
@@ -236,7 +237,7 @@ export function historySummary(entry: HistoryEntry, names: RecordNames = NO_NAME
   if (named.length > 0) parts.push(named.slice(0, 2).join(', '));
   if (files > 0) parts.push(named.length === 0 ? plural(files, 'file') : `+${plural(files, 'file')}`);
   if (extra > 0) parts.push(named.length === 0 && files === 0 ? plural(extra, 'record') : `+${extra} more`);
-  if (parts.length === 0) return messageText(entry.message);
+  if (parts.length === 0) return integrationLabel(messageText(entry.message), details);
   // an import brings a whole catalog: a count says more than its first file names
   if (!hasBoardFile && verb === 'Imported' && touches.length + (entry.more ?? 0) > 3) return `Imported ${plural(touches.length + (entry.more ?? 0), 'record')}`;
   return `${verb} ${parts.join(' ')}`;
@@ -254,4 +255,4 @@ export function messageText(message: string): string {
 }
 
 /** The raw commit text behind a change (its message and body), for a tooltip or a "raw" toggle. */
-export const historyRaw = (entry: HistoryEntry): string => (entry.body === undefined ? entry.message : `${entry.message}\n\n${entry.body}`);
+export const historyRaw = (entry: HistoryEntry, details = false): string => integrationLabel(entry.body === undefined ? entry.message : `${entry.message}\n\n${entry.body}`, details);

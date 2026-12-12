@@ -573,9 +573,10 @@ async function act(deps: WorkbenchDeps, route: Route, store: NonNullable<Workben
   }
   // release
   if (!can.release) return fail(r.kind === 'order' ? 409 : 400, r.kind === 'order' ? `${r.number} is ${r.status}; an approved change order is released.` : 'A deviation is not released; it applies once approved.');
-  const released = await releaseChangeOrder(deps, route, r, user, request, obj(body)['acknowledge'] === true);
+  const event = eventOf(user, 'released', at, comment);
+  const released = await releaseChangeOrder(deps, route, r, user, request, obj(body)['acknowledge'] === true, event);
   if (!released.ok) return released.response;
-  const saved = await save('released', eventOf(user, 'released', at, comment), { releasedAt: at });
+  const saved: ChangeRecord = { ...r, version: r.version + 1, status: 'released', updatedAt: at, releasedAt: at, events: [...r.events, event] };
   void notifyPeople(deps, [saved.createdBy], { title: `${saved.number} was released`, message: saved.title, link: link(saved) });
   return answer(saved, [domainEvent('change.released', saved, { by: user.name, released: released.released }), ...released.events]);
 }

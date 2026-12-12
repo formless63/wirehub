@@ -75,7 +75,15 @@ export class ChangeError extends Error {
   }
 }
 
+/** A compare-and-swap committed with the revisions, never a follow-up save. */
+export interface OrderRelease {
+  order: ChangeRecord;
+  event: ChangeEvent;
+}
+
 export interface ChangeStore {
+  /** Stage the catalog files and state.json under one recoverable commit. */
+  atomicRelease?<T>(transition: OrderRelease, run: () => Promise<T>): Promise<T>;
   readonly backend: 'pg' | 'files' | 'memory';
   list(): Promise<ChangeRecord[]>;
   get(number: string): Promise<ChangeRecord | undefined>;

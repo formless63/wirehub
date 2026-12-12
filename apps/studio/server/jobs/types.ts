@@ -124,9 +124,12 @@ export interface JobStore {
   list(options?: { kind?: JobKind; limit?: number }): Promise<JobRun[]>;
   /** queued → running; `undefined` when the job is not queued (already run, cancelled, unknown) */
   start(id: string): Promise<JobRun | undefined>;
+  /** Each retry creates a new id. An attempt owns its row only while running with a live lease. */
+  active(id: string): Promise<boolean>;
   step(id: string, text: string): Promise<void>;
-  finish(id: string, outcome: JobOutcome): Promise<void>;
-  fail(id: string, error: string): Promise<void>;
+  /** True only for the worker that committed the terminal transition. */
+  finish(id: string, outcome: JobOutcome): Promise<boolean>;
+  fail(id: string, error: string): Promise<boolean>;
   files(id: string): Promise<PlanFile[]>;
   /** an import's plan, committed: record the catalog version (and the change set) it made */
   published(id: string, version: string): Promise<void>;
@@ -159,7 +162,7 @@ export interface JobContext {
   job: JobRun;
   /** report progress (`job_run.steps`) */
   step(text: string): Promise<void>;
-  /** whether someone cancelled the job since it started (a handler that runs long polls it) */
+  /** whether this attempt was cancelled or lost its lease (a long-running handler polls it) */
   cancelled?: () => Promise<boolean>;
 }
 

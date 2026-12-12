@@ -5,16 +5,18 @@
  * record's Prepare print panel. Another browser's write refreshes it (the `inventory` server event).
  */
 
+import { variantLabel } from '../inventory/variant.ts';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link, useNavigate, useSearch } from '@tanstack/react-router';
-import { Button, Checkbox, Chip, ConfirmDialog, DataTable, Dialog, Field, FilterChip, Input, KeyValues, Page, PageBody, SearchBox, SidePanel, Tab, TabList, TabPanel, Tabs, Term, Toolbar, glossaryTip, type DataColumn } from '@wirehub/editor-react';
+import { authorLabel, useIntegrationDetails, Button, Checkbox, Chip, ConfirmDialog, DataTable, Dialog, Field, FilterChip, Input, KeyValues, Page, PageBody, SearchBox, SidePanel, Tab, TabList, TabPanel, Tabs, Term, Toolbar, glossaryTip, type DataColumn } from '@wirehub/editor-react';
 import { useMemo, useState, type JSX } from 'react';
 import { toast } from 'sonner';
 
 import { BatchList, EditLotDialog, LocationDialog } from '../inventory/batches.tsx';
+import { PurchasingTab } from '../inventory/PurchasingTab.tsx';
 import { UnitsTab } from '../inventory/units.tsx';
 import { AdjustDialog, kindLabel, LocationSelect, MoveDialog, ReceiveDialog } from '../inventory/dialogs.tsx';
-import { batchesKey, createLocation, deleteLocation, feetOf, fetchBatches, fetchInventory, fetchMovements, formatQty, inventoryKey, locationPaths, unwrap, type ItemKind, type ItemRef, type Location, type Lot, type Movement, type Reservation } from '../inventory.browser.ts';
+import { shortLines, batchesKey, createLocation, deleteLocation, feetOf, fetchBatches, fetchInventory, fetchMovements, formatQty, inventoryKey, locationPaths, unwrap, type ItemKind, type ItemRef, type Location, type Lot, type Movement, type Reservation } from '../inventory.browser.ts';
 import { RouteHeader } from '../shell/RouteHeader.tsx';
 import { useStudio } from '../studio-context.tsx';
 import { localDate, localDateTime } from '../when.ts';
@@ -102,7 +104,7 @@ const noteText = (note: string | undefined): string | undefined => {
  * Ledger columns. `lots` gives a lot's code (shown before its id); `builds` names what a
  * reservation or batch built (the design or part), for the Reason / build column.
  */
-export function movementColumns(labels: Record<string, string>, paths: Map<string, string>, dims: Map<string, Lot['dim']>, lots: Map<string, Lot> = new Map(), builds: Map<string, string> = new Map()): DataColumn<Movement>[] {
+export function movementColumns(labels: Record<string, string>, paths: Map<string, string>, dims: Map<string, Lot['dim']>, lots: Map<string, Lot> = new Map(), builds: Map<string, string> = new Map(), details = false): DataColumn<Movement>[] {
   const dimOf = (m: Movement): Lot['dim'] => dims.get(m.lot) ?? (m.item.kind === 'wires' ? 'length' : 'count');
   const why = (m: Movement): string => {
     const built = (m.batch === undefined ? undefined : builds.get(m.batch)) ?? (m.reservation === undefined ? undefined : builds.get(m.reservation));
@@ -120,21 +122,22 @@ export function movementColumns(labels: Record<string, string>, paths: Map<strin
     { id: 'after', header: 'After', width: 84, numeric: true, cell: (m) => formatQty(m.onHandAfter, dimOf(m)) },
     { id: 'where', header: 'Where', width: 180, cell: (m) => (m.from !== undefined && m.to !== undefined ? `${paths.get(m.from) ?? m.from} → ${paths.get(m.to) ?? m.to}` : m.to !== undefined ? (paths.get(m.to) ?? m.to) : '') },
     { id: 'why', header: 'Reason / build', width: 220, cell: (m) => <span title={[m.reservation, m.batch].filter((v) => v !== undefined).join(' · ') || undefined}>{why(m)}</span> },
-    { id: 'by', header: 'By', width: 120, cell: (m) => m.by },
+    { id: 'by', header: 'By', width: 120, cell: (m) => authorLabel(m.by, details) },
   ];
 }
 
 /** The page's tabs; `stock` is the default and stays out of the URL (`?tab=`). */
-export const INVENTORY_TABS = ['stock', 'reservations', 'batches', 'units', 'ledger'] as const;
+export const INVENTORY_TABS = ['stock', 'reservations', 'purchasing', 'batches', 'units', 'ledger'] as const;
 export type InventoryTab = (typeof INVENTORY_TABS)[number];
 export const isInventoryTab = (value: unknown): value is InventoryTab => (INVENTORY_TABS as readonly unknown[]).includes(value) && value !== 'stock';
 
 export function InventoryRoute(): JSX.Element {
   const client = useQueryClient();
   const { me } = useStudio();
+  const details = useIntegrationDetails();
   const readOnly = me?.role === 'viewer';
   const navigate = useNavigate();
-  const tab: InventoryTab = (useSearch({ strict: false }) as { tab?: InventoryTab }).tab ?? 'stock';
+  const { tab = 'stock', design, rev, product, variant } = useSearch({ strict: false }) as { tab?: InventoryTab; design?: string; rev?: number; product?: string; variant?: string };
   const setTab = (next: InventoryTab): void => void navigate({ to: '/inventory', search: next === 'stock' ? {} : { tab: next } });
   const [showEmpty, setShowEmpty] = useState(false);
   const query = useQuery({ queryKey: [...inventoryKey, showEmpty], queryFn: () => unwrap(fetchInventory(showEmpty)), retry: false });
@@ -164,7 +167,7 @@ export function InventoryRoute(): JSX.Element {
   }, [location, view]);
   const label = (l: Lot): string => view?.labels[`${l.item.kind}:${l.item.id}`] ?? 'Unavailable item';
   const lots = (view?.lots ?? []).filter((l) => (within === undefined || within.has(l.location)) && (kinds.length === 0 || kinds.includes(l.item.kind)) && has(`${label(l)} ${l.lotCode ?? ''} ${l.supplier ?? ''} ${l.supplierRef ?? ''}`));
-  const reservations = (view?.reservations ?? []).filter((x) => has(`${view?.labels[`designs:${x.design}`] ?? ''} ${x.label ?? ''}`));
+  const reservations = (view?.reservations ?? []).filter((x) => has(`${view?.labels[`designs:${x.design}`] ?? ''} ${x.label ?? ''} ${variantLabel(x.buildVariant)}`));
   const lot = view?.lots.find((l) => l.id === selected);
   const here = view?.locations.find((l) => l.id === location);
   const removeLocation = async (): Promise<void> => {
@@ -195,13 +198,14 @@ export function InventoryRoute(): JSX.Element {
   const resColumns = useMemo((): DataColumn<Reservation>[] => [
     { id: 'design', header: 'Design', width: 220, sortValue: (r) => r.design, cell: (r) => <ItemLink item={{ kind: 'designs', id: r.design }} label={view?.labels[`designs:${r.design}`] ?? 'Unavailable design'} /> },
     { id: 'qty', header: 'Build', width: 60, numeric: true, cell: (r) => `× ${r.buildQty}` },
-    { id: 'label', header: 'Label', width: 160, cell: (r) => r.label ?? '' },
+    { id: 'label', header: 'Label', width: 160, cell: (r) => [variantLabel(r.buildVariant), r.label].filter(Boolean).join(' · ') },
     { id: 'held', header: 'Lines held', width: 110, cell: (r) => {
-      const full = r.lines.filter((l) => l.allocations.reduce((s, a) => s + a.qty, 0) >= l.needed - 1e-6).length;
+      const full = r.lines.length - shortLines(r);
       return <span className={full < r.lines.length ? 'text-warn' : undefined}>{full}/{r.lines.length} full</span>;
     } },
-    { id: 'created', header: 'Created', width: 140, sortValue: (r) => r.createdAt, cell: (r) => `${localDate(r.createdAt)} · ${r.createdBy}` },
-  ], [view]);
+    { id: 'created', header: 'Created', width: 140, sortValue: (r) => r.createdAt, cell: (r) => `${localDate(r.createdAt)} · ${authorLabel(r.createdBy, details)}` },
+    { id: 'details', header: 'Build', width: 160, cell: r => <Link className="underline" to="/inventory" search={{ tab: 'purchasing', reservation: r.id }}>Review materials</Link> },
+  ], [view, details]);
 
   const dims = useMemo(() => new Map((view?.lots ?? []).map((l) => [l.id, l.dim])), [view]);
   // used-up lots drop out of the stock view; the ledger and Made lists bring their own names
@@ -217,7 +221,7 @@ export function InventoryRoute(): JSX.Element {
     return out;
   }, [view, batches.data, labels]);
   const lotsById = useMemo(() => new Map((view?.lots ?? []).map((l) => [l.id, l])), [view]);
-  const ledgerColumns = useMemo(() => movementColumns(labels, paths, dims, lotsById, builds), [labels, paths, dims, lotsById, builds]);
+  const ledgerColumns = useMemo(() => movementColumns(labels, paths, dims, lotsById, builds, details), [labels, paths, dims, lotsById, builds, details]);
   const lotMovements = useQuery({ queryKey: [...inventoryKey, 'lot', selected], queryFn: () => unwrap(fetchMovements({ lot: selected!, limit: 30 })), enabled: selected !== undefined });
 
   return (
@@ -233,11 +237,12 @@ export function InventoryRoute(): JSX.Element {
         <TabList aria-label="inventory" className="px-4">
           <Tab value="stock">Stock</Tab>
           <Tab value="reservations"><Term id="reservation">Reservations</Term>{view === undefined || view.reservations.length === 0 ? '' : ` (${view.reservations.length})`}</Tab>
+          <Tab value="purchasing">Purchasing</Tab>
           <Tab value="batches">Made</Tab>
           <Tab value="units"><Term id="unit">Units</Term></Tab>
           <Tab value="ledger"><Term id="ledger">Ledger</Term></Tab>
         </TabList>
-        {tab === 'units' || tab === 'batches' ? null : (
+        {tab === 'units' || tab === 'batches' || tab === 'purchasing' ? null : (
           <Toolbar label="Inventory filters">
             <SearchBox label={tab === 'stock' ? 'Filter lots' : tab === 'ledger' ? 'Filter movements' : 'Filter reservations'} value={q} onChange={setQ} />
             {tab === 'stock' ? <FilterChip group={{ label: 'Kind', options: [...new Set((view?.lots ?? []).map((l) => l.item.kind))].sort(), selected: kinds, onChange: setKinds, optionLabel: (v) => kindLabel(v as ItemKind) }} /> : null}
@@ -323,6 +328,9 @@ export function InventoryRoute(): JSX.Element {
         <TabPanel value="reservations" className="flex min-h-0 flex-1 flex-col">
           <DataTable label="Open reservations" testId="inventory-reservations" rows={reservations} columns={resColumns} getRowId={(r) => r.id} columnsKey="inventory-reservations" empty={<div className="px-4 py-3 text-faint">Nothing held. Reserve from a design's Build panel.</div>} />
         </TabPanel>
+        <TabPanel value="purchasing" className="flex min-h-0 flex-1 flex-col">
+          {tab === 'purchasing' ? <PurchasingTab /> : null}
+        </TabPanel>
         <TabPanel value="batches" className="flex min-h-0 flex-1 flex-col overflow-auto px-4 py-2">
           {batches.data === undefined ? <div className="text-faint">…</div> : batches.data.batches.length === 0 ? (
             <div className="text-faint">Nothing made yet. Finish units from a design's Build panel, or record a print from a part's Prepare print panel.</div>
@@ -331,10 +339,10 @@ export function InventoryRoute(): JSX.Element {
           )}
         </TabPanel>
         <TabPanel value="units" className="flex min-h-0 flex-1 flex-col">
-          {tab === 'units' ? <UnitsTab readOnly={readOnly} /> : null}
+          {tab === 'units' ? <UnitsTab key={`${design}@${rev}:${product}:${variant}`} product={product} variant={variant} readOnly={readOnly} design={design} rev={rev} /> : null}
         </TabPanel>
         <TabPanel value="ledger" className="flex min-h-0 flex-1 flex-col">
-          <DataTable loading={ledger.data === undefined} label="Ledger" testId="inventory-ledger" rows={(ledger.data?.movements ?? []).filter((m) => (moves.length === 0 || moves.includes(m.kind)) && has(`${labels[`${m.item.kind}:${m.item.id}`] ?? ''} ${lotsById.get(m.lot)?.lotCode ?? ''} ${m.reason ?? ''} ${m.by}`))} columns={ledgerColumns} getRowId={(m) => String(m.seq)} columnsKey="inventory-ledger" empty={<div className="px-4 py-3 text-faint">No movements yet.</div>} />
+          <DataTable loading={ledger.data === undefined} label="Ledger" testId="inventory-ledger" rows={(ledger.data?.movements ?? []).filter((m) => (moves.length === 0 || moves.includes(m.kind)) && has(`${labels[`${m.item.kind}:${m.item.id}`] ?? ''} ${lotsById.get(m.lot)?.lotCode ?? ''} ${m.reason ?? ''} ${authorLabel(m.by, details)}`))} columns={ledgerColumns} getRowId={(m) => String(m.seq)} columnsKey="inventory-ledger" empty={<div className="px-4 py-3 text-faint">No movements yet.</div>} />
         </TabPanel>
       </Tabs>
       {dialog === 'receive' && view !== undefined ? <ReceiveDialog open onClose={() => setDialog(undefined)} onDone={() => { refresh(); toast.success('Received.'); }} locations={view.locations} {...(location === undefined ? {} : { location })} /> : null}

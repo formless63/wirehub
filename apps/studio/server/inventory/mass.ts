@@ -9,6 +9,7 @@ import { effectivePieceMass, versionDb, type CableDesign, type Db, type MassMiss
 
 import { withDesignLibrary } from '../assemblies.ts';
 import type { InventoryDeps } from './api.ts';
+import { variantDesign } from './variant.ts';
 import type { Batch } from './types.ts';
 
 /** One unit's derived mass, with what it is missing. */
@@ -47,13 +48,14 @@ export async function withMassEstimates(deps: InventoryDeps, batches: readonly B
   const live = await deps.loadDb();
   const cache = new Map<string, MassValue>();
   const estimate = async (batch: Batch): Promise<MassValue> => {
-    const key = `${batch.item.kind}:${batch.item.id}@${batch.rev ?? ''}`;
+    const key = `${batch.item.kind}:${batch.item.id}@${batch.rev ?? ''}:${batch.buildVariant?.hash ?? ''}`;
     const known = cache.get(key);
     if (known !== undefined) return known;
     let value: MassValue = { g: null, bound: 'unknown' };
     if (batch.item.kind === 'designs') {
       const at = await designAt(deps, live, batch.item.id, batch.rev);
-      if (at !== undefined) value = deriveMass(at.design, at.db).total;
+      if (at && (!batch.buildVariant || batch.buildVariant.trunk === at.design.instances.segments[0]?.id))
+        value = deriveMass(batch.buildVariant ? variantDesign(at.design, batch.buildVariant) : at.design, at.db).total;
     } else if (batch.item.kind !== 'wires') {
       const each = effectivePieceMass(live, batch.item.kind, batch.item.id);
       if (each !== undefined) value = { g: each.g, bound: 'exact' };

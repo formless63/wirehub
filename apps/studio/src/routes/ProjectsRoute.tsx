@@ -23,6 +23,7 @@ import { RouteHeader } from '../shell/RouteHeader.tsx';
 import { useStudio } from '../studio-context.tsx';
 import { cableListKey, loadCableList } from '../queries.ts';
 import { TagChips } from '../shell/DesignTags.tsx';
+import { DesignMenu } from './DesignLinks.tsx';
 import { localDate } from '../when.ts';
 
 const STATUS_TONE: Readonly<Record<ProjectStatus, 'ok' | 'warn' | 'neutral'>> = { active: 'ok', paused: 'warn', done: 'neutral' };
@@ -105,7 +106,7 @@ export function ProjectRoute(): JSX.Element {
   // the design items' tags, from the Designs list's rows (only fetched when the project lists a design)
   const listsDesigns = (project?.items ?? []).some((i) => describeRef(i.record).type === 'design');
   const designList = useQuery({ queryKey: cableListKey, queryFn: loadCableList, enabled: listsDesigns, staleTime: 30_000 });
-  const designTags = useMemo(() => new Map((designList.data?.entries ?? []).map((e) => [e.id, e.tags ?? []] as const)), [designList.data]);
+  const designs = useMemo(() => new Map((designList.data?.entries ?? []).map((e) => [e.id, e] as const)), [designList.data]);
 
   const save = (change: (p: Project) => ProjectDraft, done?: string): Promise<boolean> => {
     // Item picks can arrive before the previous save finishes. Serialize edits and apply each
@@ -171,10 +172,12 @@ export function ProjectRoute(): JSX.Element {
               <ul className="flex flex-col gap-1">
                 {items.map((item) => {
                   const resolved = refs.resolve(item.record);
+                  const ref = describeRef(item.record);
+                  const design = ref.type === 'design' ? designs.get(ref.id) : undefined;
                   const count = page.data?.itemNotes[item.record] ?? 0;
                   return <li key={item.record} className="flex flex-wrap items-center gap-2" data-item={item.record}>
                     <RefChip item={resolved} />
-                    {describeRef(item.record).type === 'design' ? <TagChips tags={designTags.get(describeRef(item.record).id)} max={6} /> : null}
+                    {design && <><DesignMenu id={design.id} name={design.label} rev={design.rev} label={design.revLabel} /><TagChips tags={design.tags} max={6} /></>}
                     {resolved.missing ? <span className="text-2xs text-warn">no longer in this hub</span> : null}
                     {count === 0 ? null : <span className="text-2xs text-faint">{count} {count === 1 ? 'note' : 'notes'}</span>}
                     {item.note === undefined ? null : <span className="text-xs text-dim">{item.note}</span>}

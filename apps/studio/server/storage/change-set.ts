@@ -14,6 +14,7 @@
  * Nothing here mentions a path, a file name or a table.
  */
 
+import type { OrderRelease } from '../changes/types.ts';
 import type { StudioUser } from '../me.ts';
 
 /** Every record kind the workbench writes. Keys are the kind's natural id. */
@@ -84,6 +85,7 @@ export interface RecordChange {
 }
 
 export interface ChangeSet {
+  orderRelease?: OrderRelease;
   changes: RecordChange[];
   /** who made the change and how, for the backend's own log (the file backend's git commit is written by the host) */
   context: {

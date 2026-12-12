@@ -49,7 +49,7 @@ function expectOf(verdict: PathVerdict): ContinuityConnection['expect'] {
   }
 }
 
-const pointId = (port: Port): string => `${port.instance}.${port.terminal}`;
+const pointId = (port: Port): string => `${port.instance}.${port.terminal}${port.end === undefined ? '' : `@${port.end}`}`;
 
 /** The neutral export for a design. `parameters` are the design's own; `defaults` the organisation's. */
 export function deriveContinuityExport(
@@ -101,7 +101,7 @@ export function deriveContinuityExport(
     ...(check.netA === undefined ? {} : { netA: check.netA }),
     ...(check.netB === undefined ? {} : { netB: check.netB }),
   }));
-  const opens: ContinuityOpen[] = spec.openChecks.map((check) => ({ id: check.id, kind: check.openKind, point: check.text, why: check.rationale }));
+  const opens: ContinuityOpen[] = spec.openChecks.map((check) => ({ id: check.id, kind: check.openKind, point: check.text, why: check.openKind === 'unused-pin' ? check.rationale : `${check.expected} ${check.rationale}` }));
   const boardTrace: ContinuityExport['boardTrace'] | undefined =
     spec.boardTrace === undefined
       ? undefined
@@ -186,7 +186,7 @@ export function continuityTable(data: ContinuityExport): Table {
     rows.push(['board-path', b.id, '', '', b.from, b.to, b.kind, '', '', '', '', b.hops.filter((h) => h.kind !== 'copper').map((h) => `${h.kind}: ${h.description}`).join(' → ')]);
   }
   for (const f of data.boardTrace?.findings ?? []) rows.push(['board-finding', f.code, '', '', f.where, '', f.kind, '', '', '', '', f.message]);
-  for (const o of data.opens) rows.push(['open', o.id, '', '', o.point, '', 'open', '', '', '', '', `${o.kind}: ${o.why}`]);
+  for (const o of data.opens) rows.push(['open', o.id, '', '', o.point, '', o.kind === 'unused-pin' ? 'open' : 'inspect', '', '', '', '', `${o.kind}: ${o.why}`]);
   return { name: 'Continuity', headers: CONTINUITY_CSV_HEADERS, rows };
 }
 

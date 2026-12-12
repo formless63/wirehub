@@ -20,8 +20,8 @@ GET /api/designs/:id/fit-context?target=shell:<mechanical instance id>
                                  &rev=latest | released | <n>      (default latest)
 ```
 
-`rev` defaults to the design's **latest saved revision**; `released` is its approved release (the
-latest saved one when approvals are off) and a number names one. There is no working-copy option: a
+`rev` defaults to the design's **latest saved revision**. `released` selects the latest
+released revision under the hub's release policy, and a number names one revision. There is no working-copy option: a
 context is always read from a saved revision, so it can be read again.
 
 Any personal API token with the **`read`** scope may call it. The answer is the context below, with
@@ -39,7 +39,72 @@ Any personal API token with the **`read`** scope may call it. The answer is the 
 Segment ends are named `<segment>@<a|b>` throughout, as everywhere in the hub: `a` the source side,
 `b` the destination side.
 
-## `wirehub.fit-context/1`
+## Read-only CAD handoff
+
+For a CAD reader that checks the digest of the entire document, request the CAD profile.
+The default endpoint retains its original shape, ETag and seven-section hash. Both profiles
+use `wirehub.fit-context/1` for the cable and require only read access.
+
+```http
+GET /api/designs/dc-pigtail-lead/fit-context?target=end:w1@a&profile=cad&rev=1
+GET /api/designs/dc-pigtail-lead/fit-context?target=end:w1@a&profile=cad&against=<handoff.fitSha256>
+```
+
+The first call names a saved revision. The second checks its fit against the latest save.
+On success the body includes `handoff.schema = "wirehub.fit-handoff/1"` and
+`handoff.slot.state = "present"`. A reader should check both schema versions before using it.
+
+| Field under `handoff` | Meaning |
+|---|---|
+| `slot.id` | Design ID plus target, e.g. `dc-pigtail-lead/end:w1@a`. Stable across saves and label edits. |
+| `interfaces[].id` | Slot ID plus `/end:<segment>@<side>` or `/<kind>:<instance>`. For example, `dc-pigtail-lead/end:w1@a/connector:j1`. Identify interfaces by ID even when their order changes. Renaming an instance changes its identity. |
+| `slot.frame`, `interfaces[].frame` | The CAD part owns the slot's local XYZ frame. Each interface names its own frame. Mating face normals and envelope dimensions use the local model axes. A board can instead identify its native `board-file` frame. A cable exit is placed by CAD. A null transform leaves placement unknown. Never treat it as an identity matrix. |
+| `units` | Length in millimetres, angles in degrees and linear mass in grams per metre. These units describe context fields. Decode external models using their file format's units. |
+| `interfaces[].geometrySha256` | Digest of the interface's `geometry` object, including the available dimensional inputs. Its `modelSha256` and `sourceSha256` separately identify model and source bytes. `parametricSha256` hashes a parametric specification. Null means unavailable. A descriptor digest alone proves no physical dimensions or file availability. |
+| `interfaces[].requirements` | Cable bend limits with basis and source, or mating face and clearance when known. The envelope includes the backshell allowance. Missing values stay unknown. |
+| `requirements.processes` | Design-wide manufacturing requirements with declaration notes, matching subjects when derived, and the frozen definition's description and source when known. These apply at design scope. The CAD author decides which operations affect the part. |
+| `provenance`, `interfaces[].provenance` | Design citation, saved revision and time, record citations and whether the definition was frozen. Model links are live. Replacing a linked model can change fit even when the saved revision number stays the same. |
+
+### Comparing and verifying
+
+Use UTF-8 SHA-256 over canonical JSON (`stableJson`, described below) for each digest.
+
+1. Verify the **document** against the top-level `sha256` or quoted ETag. Hash the whole response object with only the top-level `sha256` removed. This covers the saved revision, notes and provenance.
+2. Save **`handoff.fitSha256`** for the next read. Hash the handoff object with its own `fitSha256` and its top-level `provenance` removed. Keep the interface citations, geometry, units, frames, requirements and `legacyFitSha256`. This fingerprint survives a notes-only save.
+3. The **`handoff.legacyFitSha256`** field equals the original seven-section hash. It lets existing clients compare the original fit inputs. It does not cover the extended requirements.
+
+Supply `against` as 64 lowercase hex characters from step 2. A mismatch returns HTTP 409
+with `slot.state = "changed"`, `slot.id`, `revision`, `expected` and `current`. Read again
+without `against` and review changed interfaces by ID. HTTP 404 with `slot.state = "missing"`
+means the named slot is absent. State `incomplete` indicates that the slot refers to a missing
+segment or stock. Missing designs and revisions have their own 404 errors. Invalid profiles
+or comparison syntax return 400. The GET performs no acceptance, placement, publish or release.
+
+For a subsequent CAD item's `fitContext`, send the design ID, target, revision and
+`profile: "cad"`. Its `sha256` may be the verified document digest or the fit fingerprint.
+The hub normalizes either to the fit fingerprint and stores the profile on the binding.
+It also recognizes these digests without an explicit profile for existing readers.
+An explicit CAD profile excludes the legacy digest. A whole-document digest requires the
+hub to be able to reconstruct the exact document, including the hub URL and live links.
+Prefer the fit fingerprint for a portable comparison. A stale CAD binding can list
+`interfaces` and `requirements` alongside the original changed sections.
+
+### Offline contract
+
+[The synthetic fixture](../apps/studio/test/fixtures/cad/fit-context.json) is one complete
+CAD-profile response. It needs no external model files, server or credentials. A consumer can
+copy this single file, verify the three digests and check the two stable interface IDs. The
+connector mates on `-z` with 0.5 mm clearance. The cable's static and dynamic bend limits are
+21 and 52.5 mm. Both placements remain unknown.
+
+From the repository root, compare the in-memory GET against the fixture and exercise changes,
+removal and compatibility independently of any CAD installation.
+
+```sh
+pnpm --filter studio exec vitest run --maxWorkers=2 test/fit-context-handoff.server.test.ts
+```
+
+## Original `wirehub.fit-context/1` representation
 
 ```json
 {
@@ -124,8 +189,8 @@ A record without a model has `model: null`.
 
 `sha256` covers **only what a part fits against**: the sections `target`, `stocks`, `ends`,
 `conductors`, `housed`, `connectors` and `processes`. It is the hex SHA-256 of their **canonical
-JSON**: one object of those seven sections, every object's keys in code-point order, no whitespace
-(`JSON.stringify` with sorted keys, `stableJson`), encoded as UTF-8. Arrays keep their order.
+JSON**: one object of those seven sections, object keys sorted by UTF-16 code units before
+`JSON.stringify` (array-index keys serialize first in numeric order), no whitespace (`stableJson`), encoded as UTF-8. Arrays keep their order.
 `schema`, `hub`, `design` (the revision and save time) and `notes` are in the body but not in the
 hash. Either side can recompute it, so two contexts with the same sha256 fit the same part.
 
@@ -143,7 +208,8 @@ A CAD publish item may name the context it was made against (`docs/cad-publish.m
 "fitContext": { "design": "dc-y-splitter", "target": "breakout:bk1", "sha256": "<the context's sha256>", "revision": 3 }
 ```
 
-The slot must exist in the design's **latest** saved revision, or the item is refused. The hub
+For the original representation, use the seven-section hash as above. For the CAD profile,
+use the handoff instructions above. The slot must exist in the design's **latest** saved revision, or the item is refused. The hub
 looks for the saved revision whose context hashes to `sha256` (`revision` first when sent, then the
 newest 50) and keeps the binding on the record's `cadSource`:
 
@@ -156,9 +222,8 @@ context hashes to `sha256` (whichever revision the part was read from); `stale` 
 only an older revision gives it, or no revision does (the `revision` is then left out).
 
 **Publishing never places a part.** The design is not edited: putting the part in its slot (the
-breakout's `mould` instance, a shell at the cable end) stays a person's edit in the design. A
-"Design in CouchCAD" action on the slot will do that later; until then the binding only says which
-slot the part was made for and whether it still fits.
+breakout's `mould` instance, a shell at the cable end) stays a person's edit in the design. The
+binding identifies the slot the part was made for and whether it still fits.
 
 ## Stale, and accepting
 
@@ -177,7 +242,7 @@ latest saved revision:
   "bindings": [
     { "record": { "kind": "mechanicals", "id": "y-outer-mold", "label": "Y outer mold", "url": "/library/hardware/y-outer-mold" },
       "target": "breakout:bk1", "state": "stale", "sha256": "…", "current": "…", "revision": 4, "madeAgainst": 3,
-      "changed": ["ends"], "cadSource": { "system": "couchcad", "project": "y-mold", "item": "outer", "revision": "7f3c2a1e", "revisionLabel": "Rev3" } }
+      "changed": ["ends"], "cadSource": { "system": "synthetic-cad", "project": "y-mold", "item": "outer", "revision": "7f3c2a1e", "revisionLabel": "Rev3" } }
   ]
 }
 ```

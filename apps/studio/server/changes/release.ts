@@ -13,10 +13,9 @@ import { readItemRevisions } from '../item-revisions.ts';
 import { releasePinnedByChange } from '../pinned-items.ts';
 import type { StudioUser } from '../me.ts';
 import { UnitOfWork } from '../storage/unit-of-work.ts';
-import { withWriteLock } from '../storage/write-lock.ts';
 import type { DomainEvent } from '../webhooks/events.ts';
 import { itemFacts, releasePath, revisionContent, type Route } from './items.ts';
-import { parseRecordKey, type ChangeItem, type ChangeRecord } from './types.ts';
+import { parseRecordKey, type ChangeEvent, type ChangeItem, type ChangeRecord } from './types.ts';
 
 export type ReleaseOutcome =
   | { ok: true; released: { record: string; rev: number; label?: string }[]; events: DomainEvent[] }
@@ -67,55 +66,54 @@ async function ordered(deps: WorkbenchDeps, items: readonly ChangeItem[]): Promi
   return [...defs, ...childrenFirst(designs, designNeeds), ...childrenFirst(generic, itemNeeds)];
 }
 
-export async function releaseChangeOrder(deps: WorkbenchDeps, route: Route, order: ChangeRecord, user: StudioUser, request: ApiRequest, acknowledge: boolean): Promise<ReleaseOutcome> {
-  return withWriteLock(async () => {
-    const uow = new UnitOfWork(deps);
-    const staged: WorkbenchDeps = { ...uow.deps, changeRelease: { number: order.number } };
-    const as = request.user === undefined ? {} : { user: request.user };
-    const released: { record: string; rev: number; label?: string }[] = [];
-    const events: DomainEvent[] = [];
-    const toAcknowledge: { record: string; label: string; issues: unknown[] }[] = [];
-    for (const item of await ordered(deps, order.items)) {
-      const facts = await itemFacts(staged, route, item.record);
-      const name = facts?.partNumber ?? facts?.label ?? item.record;
-      if (item.toRev === undefined) return { ok: false, response: fail(409, `${name} has no new revision on ${order.number}.`, 'Nothing was released. Withdraw the order, pick the saved revision and submit it again.') };
-      const to = facts?.revisions.find((r) => r.rev === item.toRev);
-      if (to === undefined) return { ok: false, response: fail(409, `${name} has no saved revision ${item.toRev}.`, 'Nothing was released.') };
-      // released by this order already (a retry after its status was not written): nothing to do
-      if (to.released && to.changeOrder === order.number) { released.push({ record: item.record, rev: item.toRev, label: to.label }); continue; }
-      if (to.released) return { ok: false, response: fail(409, `${name} ${to.label} is released already, outside ${order.number}.`, 'Nothing was released. Withdraw the order and change the item.') };
-      const content = await revisionContent(staged, route, item.record, item.toRev);
-      if (content === undefined) return { ok: false, response: fail(409, `${name} ${to.label} could not be read.`, 'Nothing was released.') };
-      if (item.toHash !== undefined && item.toHash !== content.hash) {
-        return { ok: false, response: fail(409, `${name} ${to.label} changed since ${order.number} was submitted.`, 'Nothing was released. Withdraw the order and submit it again, so the reviewers see what is released.') };
-      }
-      const answer = await route({
-        method: 'POST', path: releasePath(item.record, item.toRev)!, headers: { 'if-match': content.tag },
-        body: { comment: `${order.number}: ${order.title}`, ...(acknowledge ? { acknowledge: true } : {}) }, ...as,
-      }, staged);
-      if (answer.status === 409 && (answer.body as { needsAcknowledgement?: boolean } | null)?.needsAcknowledgement === true) {
-        toAcknowledge.push({ record: item.record, label: `${name} ${to.label}`, issues: (answer.body as { issues?: unknown[] }).issues ?? [] });
-        continue;
-      }
-      if (answer.status >= 400) {
-        const b = (answer.body ?? {}) as { error?: string; hint?: string };
-        return { ok: false, response: fail(answer.status, `${name} ${to.label}: ${b.error ?? `refused (${answer.status})`}`, `Nothing was released.${b.hint === undefined ? '' : ` ${b.hint}`}`) };
-      }
-      // a board record's revision: the board item's revision it is a build of is released with it
-      const key = parseRecordKey(item.record);
-      const board = key?.type === 'definition' ? await releasePinnedByChange(staged, key.kind, key.id, user.name) : undefined;
-      events.push(...(board?.events ?? []));
-      const after = await itemFacts(staged, route, item.record);
-      released.push({ record: item.record, rev: item.toRev, ...(after?.revisions.find((r) => r.rev === item.toRev)?.label === undefined ? {} : { label: after!.revisions.find((r) => r.rev === item.toRev)!.label }) });
-      events.push(...(answer.events ?? []));
+export async function releaseChangeOrder(deps: WorkbenchDeps, route: Route, order: ChangeRecord, user: StudioUser, request: ApiRequest, acknowledge: boolean, event: ChangeEvent): Promise<ReleaseOutcome> {
+  const uow = new UnitOfWork(deps);
+  const staged: WorkbenchDeps = { ...uow.deps, changeRelease: { number: order.number } };
+  const as = request.user === undefined ? {} : { user: request.user };
+  const released: { record: string; rev: number; label?: string }[] = [];
+  const events: DomainEvent[] = [];
+  const toAcknowledge: { record: string; label: string; issues: unknown[] }[] = [];
+  for (const item of await ordered(deps, order.items)) {
+    const facts = await itemFacts(staged, route, item.record);
+    const name = facts?.partNumber ?? facts?.label ?? item.record;
+    if (item.toRev === undefined) return { ok: false, response: fail(409, `${name} has no new revision on ${order.number}.`, 'Nothing was released. Withdraw the order, pick the saved revision and submit it again.') };
+    const to = facts?.revisions.find((r) => r.rev === item.toRev);
+    if (to === undefined) return { ok: false, response: fail(409, `${name} has no saved revision ${item.toRev}.`, 'Nothing was released.') };
+    // released by this order already (a retry after its status was not written): nothing to do
+    if (to.released && to.changeOrder === order.number) { released.push({ record: item.record, rev: item.toRev, label: to.label }); continue; }
+    if (to.released) return { ok: false, response: fail(409, `${name} ${to.label} is released already, outside ${order.number}.`, 'Nothing was released. Withdraw the order and change the item.') };
+    const content = await revisionContent(staged, route, item.record, item.toRev);
+    if (content === undefined) return { ok: false, response: fail(409, `${name} ${to.label} could not be read.`, 'Nothing was released.') };
+    if (item.toHash !== undefined && item.toHash !== content.hash) {
+      return { ok: false, response: fail(409, `${name} ${to.label} changed since ${order.number} was submitted.`, 'Nothing was released. Withdraw the order and submit it again, so the reviewers see what is released.') };
     }
-    if (toAcknowledge.length > 0) {
-      return { ok: false, response: fail(409, `${toAcknowledge.length} of the revisions have unresolved items to acknowledge.`, 'Nothing was released. Fix them in new revisions, or acknowledge them and release the order.', { needsAcknowledgement: true, items: toAcknowledge }) };
+    const answer = await route({
+      method: 'POST', path: releasePath(item.record, item.toRev)!, headers: { 'if-match': content.tag },
+      body: { comment: `${order.number}: ${order.title}`, ...(acknowledge ? { acknowledge: true } : {}) }, ...as,
+    }, staged);
+    if (answer.status === 409 && (answer.body as { needsAcknowledgement?: boolean } | null)?.needsAcknowledgement === true) {
+      toAcknowledge.push({ record: item.record, label: `${name} ${to.label}`, issues: (answer.body as { issues?: unknown[] }).issues ?? [] });
+      continue;
     }
-    // committed as a batch with its own message (the history names it `Release CO-00001: …`)
-    const committed = await commitUnit(uow, { method: 'POST', path: '/api/batch', body: { message: `Release ${order.number}: ${order.title}` }, ...as }, { status: 200, body: { released } });
-    if (committed.status >= 400) return { ok: false, response: committed };
-    if (uow.changes.length > 0) await publishCatalog(deps);
-    return { ok: true, released, events };
-  });
+    if (answer.status >= 400) {
+      const b = (answer.body ?? {}) as { error?: string; hint?: string };
+      return { ok: false, response: fail(answer.status, `${name} ${to.label}: ${b.error ?? `refused (${answer.status})`}`, `Nothing was released.${b.hint === undefined ? '' : ` ${b.hint}`}`) };
+    }
+    // a board record's revision: the board item's revision it is a build of is released with it
+    const key = parseRecordKey(item.record);
+    const board = key?.type === 'definition' ? await releasePinnedByChange(staged, key.kind, key.id, user.name) : undefined;
+    events.push(...(board?.events ?? []));
+    const after = await itemFacts(staged, route, item.record);
+    released.push({ record: item.record, rev: item.toRev, ...(after?.revisions.find((r) => r.rev === item.toRev)?.label === undefined ? {} : { label: after!.revisions.find((r) => r.rev === item.toRev)!.label }) });
+    events.push(...(answer.events ?? []));
+  }
+  if (toAcknowledge.length > 0) {
+    return { ok: false, response: fail(409, `${toAcknowledge.length} of the revisions have unresolved items to acknowledge.`, 'Nothing was released. Fix them in new revisions, or acknowledge them and release the order.', { needsAcknowledgement: true, items: toAcknowledge }) };
+  }
+  // committed as a batch with its own message (the history names it `Release CO-00001: …`)
+  uow.orderRelease = { order, event };
+  const committed = await commitUnit(uow, { method: 'POST', path: '/api/batch', body: { message: `Release ${order.number}: ${order.title}` }, ...as }, { status: 200, body: { released } });
+  if (committed.status >= 400) return { ok: false, response: committed };
+  if (uow.changes.length > 0) await publishCatalog(deps);
+  return { ok: true, released, events };
 }

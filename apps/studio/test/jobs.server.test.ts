@@ -26,6 +26,28 @@ const fixtures = fileURLToPath(new URL('./fixtures/models/', import.meta.url));
 const TETRA = new Uint8Array(readFileSync(join(fixtures, 'tetra.stl')));
 const CUBE_STEP = new Uint8Array(readFileSync(join(fixtures, 'cube-colours.stp')));
 
+describe('job attempt ownership', () => {
+  it.each(['result', 'error', 'quiet'])('ignores a late %s after cancellation', async (outcome) => {
+    const { executeJob, memoryJobStore } = await import('../server/jobs/service.ts');
+    const store = memoryJobStore();
+    const { id } = await store.create('import', { reason: 'schedule' });
+    const events: string[] = [];
+    const run = await executeJob(store, {
+      async import({ step, cancelled }) {
+        await step('starting');
+        await store.cancel!(id);
+        await step('late');
+        if (await cancelled?.()) events.push('stopped');
+        if (outcome === 'error') throw new Error('late');
+        return { result: {}, quiet: outcome === 'quiet', files: [{ path: 'late', status: 'new' }] };
+      },
+    }, id, (line) => events.push(line), () => { events.push('notified'); });
+    expect(run).toMatchObject({ status: 'cancelled', steps: [{ text: 'starting' }] });
+    expect(await store.files(id)).toEqual([]);
+    expect(events).toEqual(['stopped']);
+  });
+});
+
 describe('the import job on the file backend', () => {
   it('runs in process, plans, publishes once as one change set, and the catalog says what the importer proposed', async () => {
     const { defaultWorkbenchDeps } = await import('../server/default-deps.ts');

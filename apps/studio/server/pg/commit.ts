@@ -81,7 +81,13 @@ export async function uploadChangeBlobs(set: ChangeSet, orgId: string, blobs: Bl
     seen.set(sha, change.bytes);
     if (blobs === undefined) throw new CommitRefusedError(503, 'This hub has no blob store for uploaded files.', 'Set WIREHUB_BLOBS (s3 or fs:<dir>) and restart.');
     const key = blobObjectKey(orgId, sha);
-    if (await blobs.has(key)) continue;
+    if (await blobs.has(key)) {
+      if (change.kind === 'version-artwork' && change.key.endsWith('.zip')) {
+        const back = await blobs.get(key);
+        if (back === undefined || sha256Hex(back) !== sha) throw new CommitRefusedError(503, 'Issued package verification failed.', 'Nothing was released. Check the blob store.');
+      }
+      continue;
+    }
     await blobs.put(key, Buffer.from(change.bytes), 'application/octet-stream');
     if (verify) {
       const back = await blobs.get(key);
@@ -98,7 +104,10 @@ export function pgCommit(options: PgCommitOptions): (set: ChangeSet, derive: Rea
   return async (set, derive) => {
     const { db, cache } = options;
     const orgId = cache.orgId;
-    const uploaded = await uploadChangeBlobs(set, orgId, options.blobs, options.verify !== false);
+    // A stale order or revision must not publish an unreferenced issued package.
+    const packages = set.changes.filter((c) => c.kind === 'version-artwork' && c.key.endsWith('.zip'));
+    const immediate = packages.length === 0 ? set : { ...set, changes: set.changes.filter((c) => !packages.includes(c)) };
+    const uploaded = await uploadChangeBlobs(immediate, orgId, options.blobs, options.verify !== false);
     let committed: { version: string; rows: CatalogRows } | undefined;
     let result: CommitResult;
     try {
@@ -115,10 +124,23 @@ export function pgCommit(options: PgCommitOptions): (set: ChangeSet, derive: Rea
           const deps = treeWorkbenchDeps(tree, { orgId, ...(options.blobs === undefined ? {} : { blobs: options.blobs }), ...(options.modules === undefined ? {} : { modules: options.modules }) });
           // each record's state before the set, for the history (0017): read before anything is applied
           const befores = await beforeBodies(deps, set);
-          const applied = await commitChangeSet(deps, set, derive);
+          const { orderRelease, ...catalog } = set;
+          if (orderRelease !== undefined) {
+            const { order, event } = orderRelease;
+            const updated = await sql`UPDATE studio.change_record SET status = 'released', released_at = ${event.at}::timestamptz,
+              updated_at = ${event.at}::timestamptz, version = version + 1
+              WHERE id = ${order.id} AND number = ${order.number} AND version = ${order.version} AND status = 'approved'`.execute(tx);
+            if (updated.numAffectedRows !== 1n) throw new CommitRefusedError(409, order.number + ' changed before release.', 'Reload it and try again.');
+            await sql`INSERT INTO studio.change_event (org_id, change_id, at, actor, actor_email, action, comment)
+              VALUES (${orgId}::uuid, ${order.id}, ${event.at}::timestamptz, ${event.by.name}, ${event.by.email ?? null}, 'released', ${event.comment ?? null})`.execute(tx);
+          }
+          const applied = await commitChangeSet(deps, catalog, derive);
 
           const { rows, errors } = explode(tree.contents());
           if (errors.length > 0) throw new Error(`the commit produced a catalog the codec cannot read: ${errors.slice(0, 5).join('; ')}`);
+          if (packages.length > 0) {
+            for (const [sha, bytes] of await uploadChangeBlobs({ ...set, changes: packages }, orgId, options.blobs, true)) uploaded.set(sha, bytes);
+          }
           const version = String(BigInt(head.version) + 1n);
           const actor = await actorOf(tx, orgId, set);
           const changeSet = (

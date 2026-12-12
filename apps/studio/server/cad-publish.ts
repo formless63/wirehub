@@ -16,8 +16,8 @@
  *   `sha256` and `bytes`; a file the hub already holds (its asset library, by
  *   hash) may be sent without `data`. Every file is kept in the asset library.
  * - Each item is its own change set: a refused item writes nothing and the
- *   others still go in. Nothing is released, deleted or bought: a created
- *   board starts in development and no revision is saved.
+ *   others still go in. Nothing is released, deleted or bought: every new
+ *   definition starts in Draft and no revision is saved.
  * - A `wire` item carries the stock's definition (`stock`); a `mold` item may
  *   carry its `mold` block (body, pair, material, shot mass, exits).
  * - Any item may name the fit context it was made against (`fitContext`,
@@ -35,7 +35,6 @@ import {
   placesRecord,
   type CadFitBinding,
   type CadSource,
-  type CadSourceFile,
   type Db,
   type DrawingArtData,
   type MechanicalDefinition,
@@ -51,6 +50,8 @@ import type { ApiRequest, ApiResponse, WorkbenchDeps } from './api.ts';
 import type { AssetMime } from './assets.ts';
 import { CAD_PUBLISH_PATH, isCadPublishPath } from './auth/imports-grant.ts';
 import { isDryRun } from './batch.ts';
+import { geometryProblem } from './cad-geometry.ts';
+import { cadDigest, cadIntent, receiptPath, receiptRef, type CadIntent } from './cad-receipt.ts';
 import { commitUnit, publishCatalog } from './catalog-commit.ts';
 import { readAllDesigns } from './designs.ts';
 import { readOwnArt, writeOwnArt } from './drawing-art-store.ts';
@@ -63,7 +64,7 @@ import { UnitOfWork } from './storage/unit-of-work.ts';
 import { withWriteLock } from './storage/write-lock.ts';
 
 export const CAD_PUBLISH_SCHEMA = 'wirehub.cad-publish/1';
-export const CAD_PUBLISH_ROUTES = ['POST   /api/imports/cad'] as const;
+export const CAD_PUBLISH_ROUTES = ['POST   /api/imports/cad', 'GET    /api/imports/cad/receipts/:id'] as const;
 export { isCadPublishPath };
 
 export const CAD_KINDS = ['pcba', 'shell', 'mechanical', 'mold', 'wire'] as const;
@@ -121,6 +122,10 @@ export interface ManifestFile {
 export interface ManifestItem {
   key: string;
   kind: CadKind;
+  variant?: string;
+  expected?: string;
+  modelRole?: 'step' | 'stl' | 'glb';
+  profileModelSha256?: string;
   /** the kind as the publish spelled it, when that was the old `mould`: the answer names it so */
   sentKind?: typeof OLD_MOLD;
   label: string;
@@ -140,7 +145,7 @@ export interface ManifestItem {
   /** for `mold`: the shot mass, grams (the record's `mass`) */
   shotMassG?: number;
   /** the fit context the part was made against: a slot of a design, by the context's sha256 */
-  fitContext?: { design: string; target: string; sha256: string; revision?: number };
+  fitContext?: { profile?: 'cad'; design: string; target: string; sha256: string; revision?: number };
   /** for `shell`, `mechanical` and `mold`: its side view at true scale (`ProfileArt` without `src`), kept as the hub's drawing art */
   profile?: Omit<ProfileArt, 'src'>;
   files: ManifestFile[];
@@ -148,7 +153,8 @@ export interface ManifestItem {
 
 export interface Manifest {
   schema: string;
-  source: { system: string; project: string; revision: string; revisionLabel?: string; url?: string; reviewedBy?: string };
+  guarded?: boolean;
+  source: { sequence?: number; system: string; project: string; revision: string; revisionLabel?: string; url?: string; reviewedBy?: string };
   items: ManifestItem[];
 }
 
@@ -167,6 +173,12 @@ export interface CadItemResult {
   /** with `fitContext`: the slot the record is bound to and how it stands against the design's latest saved revision */
   binding?: { design: string; target: string; state: 'current' | 'stale'; revision?: number };
   notes?: string[];
+  source?: CadIntent['source'];
+  expected?: string;
+  previous?: { revision: string; sequence?: number; receipt?: string };
+  changes?: string[];
+  workingChanged?: boolean;
+  receipt?: ReturnType<typeof receiptRef>;
 }
 
 const fail = (status: number, error: string, hint?: string): ApiResponse => ({ status, body: { error, ...(hint === undefined ? {} : { hint }) } });
@@ -174,8 +186,7 @@ const isObject = (v: unknown): v is Record<string, unknown> => typeof v === 'obj
 const text = (v: unknown, max = 200): v is string => typeof v === 'string' && v.trim() !== '' && v.length <= max && !/[\u0000-\u001f]/.test(v);
 const sha256 = (bytes: Uint8Array): string => createHash('sha256').update(bytes).digest('hex');
 
-/** The manifest, or the sentence that says what is wrong with it. */
-export function readManifest(body: unknown): { ok: true; manifest: Manifest } | { ok: false; error: string } {
+function envelopeOf(body: unknown): { ok: true; manifest: Manifest; items: unknown[] } | { ok: false; error: string } {
   const no = (error: string): { ok: false; error: string } => ({ ok: false, error });
   if (!isObject(body)) return no('Send the publish manifest as a JSON object.');
   if (body['schema'] !== CAD_PUBLISH_SCHEMA) return no(`schema must be '${CAD_PUBLISH_SCHEMA}'.`);
@@ -185,8 +196,28 @@ export function readManifest(body: unknown): { ok: true; manifest: Manifest } | 
   if (!text(source['revision'])) return no('source.revision is the saved revision\'s id in the source system.');
   for (const field of ['revisionLabel', 'reviewedBy'] as const) if (source[field] !== undefined && !text(source[field])) return no(`source.${field} is text.`);
   if (source['url'] !== undefined && !(typeof source['url'] === 'string' && /^https?:\/\/[^\s]+$/.test(source['url']) && source['url'].length <= 2000)) return no('source.url is an http(s) link.');
+  if (body['guarded'] !== undefined && typeof body['guarded'] !== 'boolean') return no('guarded must be a boolean.');
+  if (source['sequence'] !== undefined && !(Number.isSafeInteger(source['sequence']) && (source['sequence'] as number) >= 0)) return no('source.sequence must be a nonnegative integer.');
   const items = body['items'];
   if (!Array.isArray(items) || items.length === 0 || items.length > MAX_ITEMS) return no(`items lists 1 to ${MAX_ITEMS} items.`);
+  const s = source as Record<string, string | undefined>;
+  return {
+    ok: true, items,
+    manifest: {
+      schema: CAD_PUBLISH_SCHEMA,
+      ...(body['guarded'] === true ? { guarded: true } : {}),
+      source: { ...(source['sequence'] === undefined ? {} : { sequence: source['sequence'] as number }), system: s['system']!, project: s['project']!, revision: s['revision']!.trim(), ...(s['revisionLabel'] === undefined ? {} : { revisionLabel: s['revisionLabel'].trim() }), ...(s['url'] === undefined ? {} : { url: s['url'] }), ...(s['reviewedBy'] === undefined ? {} : { reviewedBy: s['reviewedBy'].trim() }) },
+      items: [],
+    },
+  };
+}
+
+/** The manifest, or the sentence that says what is wrong with it. */
+export function readManifest(body: unknown, checkPairs = true): { ok: true; manifest: Manifest } | { ok: false; error: string } {
+  const envelope = envelopeOf(body);
+  if (!envelope.ok) return envelope;
+  const { items, manifest } = envelope;
+  const no = (error: string): { ok: false; error: string } => ({ ok: false, error });
   const keys = new Set<string>();
   const out: ManifestItem[] = [];
   for (const [i, sent] of items.entries()) {
@@ -198,6 +229,10 @@ export function readManifest(body: unknown): { ok: true; manifest: Manifest } | 
     if (keys.has(raw['key'])) return no(`${at}.key '${raw['key']}' is listed twice.`);
     keys.add(raw['key']);
     if (!(CAD_KINDS as readonly unknown[]).includes(raw['kind'])) return no(`${at}.kind is one of ${CAD_KINDS.join(', ')}.`);
+    if ((manifest.guarded === true || raw['variant'] !== undefined) && !(typeof raw['variant'] === 'string' && NAME.test(raw['variant']))) return no(`${at}.variant must name one saved variant. Choose one before publishing.`);
+    if (raw['expected'] !== undefined && !(typeof raw['expected'] === 'string' && SHA.test(raw['expected']))) return no(`${at}.expected must be the token from the dry run.`);
+    if (raw['modelRole'] !== undefined && !(MODEL_ROLES as readonly unknown[]).includes(raw['modelRole'])) return no(`${at}.modelRole must be step, stl or glb.`);
+    if (raw['profileModelSha256'] !== undefined && (raw['profile'] === undefined || typeof raw['profileModelSha256'] !== 'string' || !SHA.test(raw['profileModelSha256']))) return no(`${at}.profileModelSha256 needs a profile and its model's SHA-256.`);
     if (!text(raw['label'])) return no(`${at}.label is the part's name.`);
     for (const field of ['partNumber', 'revision'] as const) if (raw[field] !== undefined && !text(raw[field], 80)) return no(`${at}.${field} is text.`);
     if (raw['mechanicalKind'] !== undefined && (raw['kind'] !== 'mechanical' || !(MECHANICAL_CHOICES as readonly unknown[]).includes(raw['mechanicalKind']))) return no(`${at}.mechanicalKind goes with kind mechanical: ${MECHANICAL_CHOICES.join(', ')}.`);
@@ -220,8 +255,12 @@ export function readManifest(body: unknown): { ok: true; manifest: Manifest } | 
     }
     out.push({
       key: raw['key'],
+      ...(raw['variant'] === undefined ? {} : { variant: raw['variant'] as string }),
+      ...(raw['expected'] === undefined ? {} : { expected: raw['expected'] as string }),
+      ...(raw['modelRole'] === undefined ? {} : { modelRole: raw['modelRole'] as (typeof MODEL_ROLES)[number] }),
+      ...(raw['profileModelSha256'] === undefined ? {} : { profileModelSha256: raw['profileModelSha256'] as string }),
       kind: raw['kind'] as CadKind,
-      ...(raw['sentKind'] === OLD_MOLD ? { sentKind: OLD_MOLD } : {}),
+      ...(sent['kind'] === OLD_MOLD ? { sentKind: OLD_MOLD } : {}),
       label: (raw['label'] as string).trim(),
       ...(raw['partNumber'] === undefined ? {} : { partNumber: (raw['partNumber'] as string).trim() }),
       ...(raw['revision'] === undefined ? {} : { revision: (raw['revision'] as string).trim() }),
@@ -233,22 +272,15 @@ export function readManifest(body: unknown): { ok: true; manifest: Manifest } | 
     });
   }
   // a mold's pair is another mold item of this publish, by its key: resolved to that record's id when published
-  for (const [i, item] of out.entries()) {
+  if (checkPairs) for (const [i, item] of out.entries()) {
     const pair = item.mold?.pairWith;
     if (pair === undefined) continue;
     const other = out.find((o) => o.key === pair);
     if (other === undefined) return no(`items[${i}].mold.pairWith '${pair}' is not an item of this publish: send the paired mold in the same publish.`);
     if (other.kind !== 'mold') return no(`items[${i}].mold.pairWith '${pair}' is a ${other.kind}, not a mold.`);
   }
-  const s = source as Record<string, string | undefined>;
-  return {
-    ok: true,
-    manifest: {
-      schema: CAD_PUBLISH_SCHEMA,
-      source: { system: s['system']!, project: s['project']!, revision: s['revision']!.trim(), ...(s['revisionLabel'] === undefined ? {} : { revisionLabel: s['revisionLabel'].trim() }), ...(s['url'] === undefined ? {} : { url: s['url'] }), ...(s['reviewedBy'] === undefined ? {} : { reviewedBy: s['reviewedBy'].trim() }) },
-      items: out,
-    },
-  };
+  manifest.items = out;
+  return { ok: true, manifest };
 }
 
 /** A `wire`'s stock, a `mold`'s block and shot mass, any item's fit context; or what is wrong with them. */
@@ -291,7 +323,8 @@ function readItemExtras(raw: Record<string, unknown>, at: string): Pick<Manifest
     const usage = `${at}.fitContext is { design, target, sha256, revision? }: the design id, its slot (breakout:<id>, end:<segment>@<a|b> or shell:<instance>) and the fit context's sha256.`;
     if (!isObject(fit) || typeof fit['design'] !== 'string' || !RECORD_ID.test(fit['design']) || parseFitTarget(fit['target']) === undefined || typeof fit['sha256'] !== 'string' || !SHA.test(fit['sha256'])) return usage;
     if (fit['revision'] !== undefined && !(Number.isSafeInteger(fit['revision']) && (fit['revision'] as number) >= 0)) return usage;
-    out.fitContext = { design: fit['design'], target: fit['target'] as string, sha256: fit['sha256'], ...(fit['revision'] === undefined ? {} : { revision: fit['revision'] as number }) };
+    if (fit['profile'] !== undefined && fit['profile'] !== 'cad') return usage;
+    out.fitContext = { ...(fit['profile'] === 'cad' ? { profile: 'cad' } : {}), design: fit['design'], target: fit['target'] as string, sha256: fit['sha256'], ...(fit['revision'] === undefined ? {} : { revision: fit['revision'] as number }) };
   }
   return out;
 }
@@ -335,7 +368,8 @@ const errorOf = (answer: ApiResponse): string => {
  */
 function planTargets(db: Db, m: Manifest): Map<string, string> {
   const out = new Map<string, string>();
-  const reserved = new Set<string>();
+  // Explicit ids keep their place even when an earlier label would generate the same id.
+  const reserved = new Set(m.items.flatMap((item) => item.id === undefined ? [] : [item.id]));
   for (const item of m.items) {
     const published = findPublished(db, m, item.key);
     const id = published?.record.id ?? item.id ?? freeId(db, item.label, reserved);
@@ -348,29 +382,67 @@ function planTargets(db: Db, m: Manifest): Map<string, string> {
 /** A step of an item that refuses it: nothing of the item is written. */
 class ItemRefused extends Error {}
 
+/**
+ * Legacy manifests keep the all-or-nothing structural validation. Guarded manifests validate each
+ * selection separately, retaining its position so refused items never shift a receipt onto a sibling.
+ */
+function selections(body: unknown): { manifest: Manifest; rows: (ManifestItem | CadItemResult)[] } | { error: string } {
+  if (!isObject(body) || body['guarded'] !== true) {
+    const read = readManifest(body);
+    return read.ok ? { manifest: read.manifest, rows: read.manifest.items } : { error: read.error };
+  }
+  const envelope = envelopeOf(body);
+  if (!envelope.ok) return { error: envelope.error };
+  const { manifest, items } = envelope;
+  const rows = items.map((raw, i): ManifestItem | CadItemResult => {
+    const key = isObject(raw) && typeof raw['key'] === 'string' ? raw['key'] : `items[${i}]`;
+    const kind = isObject(raw) && typeof raw['kind'] === 'string' ? raw['kind'] : 'unknown';
+    const refuse = (reason: string): CadItemResult => ({ key, kind, action: 'refused', reason });
+    if (items.some((r, j) => i !== j && isObject(r) && r['key'] === key)) return refuse('Duplicate item key. Choose one variant per key or give each variant its own key.');
+    const parsed = readManifest({ ...body, items: [raw] }, false);
+    if (!parsed.ok) return refuse(parsed.error.replace('items[0]', `items[${i}]`));
+    const item = parsed.manifest.items[0]!;
+    if (item.id !== undefined && items.some((r, j) => i !== j && isObject(r) && r['id'] === item.id)) return refuse('Two items target this record. Give each a distinct id.');
+    return item;
+  });
+  manifest.items = rows.filter((row): row is ManifestItem => !('action' in row));
+  return { manifest, rows };
+}
+
 /** `POST /api/imports/cad`. */
 export async function handleCadPublish(request: ApiRequest, deps: WorkbenchDeps, route: (request: ApiRequest, deps: WorkbenchDeps) => Promise<ApiResponse>): Promise<ApiResponse> {
-  if (request.method.toUpperCase() !== 'POST') return fail(405, `${request.method.toUpperCase()} is not something this address accepts.`, 'It answers POST.');
-  const read = readManifest(request.body);
-  if (!read.ok) return fail(400, read.error, 'Nothing was written. See docs/cad-publish.md for the manifest.');
-  const manifest = read.manifest;
+  if (request.method.toUpperCase() !== 'POST') return fail(405, 'Use POST for a CAD publish.');
+  const read = selections(request.body);
+  if ('error' in read) return fail(400, read.error, 'Nothing was written. See docs/cad-publish.md for the manifest.');
+  const { manifest, rows } = read;
   const dryRun = isDryRun(request.path);
   const user = request.user ?? deps.localUser ?? LOCAL_FALLBACK;
   const items: CadItemResult[] = [];
   const planned = planTargets(await deps.loadDb(), manifest);
-  for (const item of manifest.items) {
-    items.push(await publishItem(manifest, item, { deps, route, user, dryRun, planned, ...(request.user === undefined ? {} : { requestUser: request.user }) }));
+  for (const item of rows) {
+    if ('action' in item) {
+      items.push(item);
+      continue;
+    }
+    const pair = item.mold?.pairWith;
+    if (pair !== undefined && !manifest.items.some((o) => o.key === pair && o.kind === 'mold')) {
+      items.push({ key: item.key, kind: item.kind, action: 'refused', reason: `Include the paired mold '${pair}' in this publish.` });
+      continue;
+    }
+    // Read the current destination and check the preview under the same lock as the write.
+    items.push(await withWriteLock(() => publishItem(manifest, item, { deps, route, user, dryRun, planned, ...(request.user === undefined ? {} : { requestUser: request.user }) })));
   }
-  // a mold whose pair was refused names a record this publish did not write
-  for (const [i, item] of manifest.items.entries()) {
+  for (const [i, item] of rows.entries()) {
+    if ('action' in item) continue;
     const pair = item.mold?.pairWith;
     const result = items[i]!;
-    const other = pair === undefined ? -1 : manifest.items.findIndex((o) => o.key === pair);
-    if (other < 0 || result.action === 'refused' || items[other]!.action !== 'refused') continue;
-    result.notes = [...(result.notes ?? []), `Its pair '${pair}' was refused, so mold.pairWith names mechanicals/${planned.get(pair!)}, which this publish did not write: publish the pair again.`];
+    if (pair === undefined || result.action === 'refused' || !items.some((o) => o.key === pair && o.action === 'refused')) continue;
+    result.notes = [...(result.notes ?? []), `Its pair '${pair}' was refused, so mold.pairWith names mechanicals/${planned.get(pair)}, which this publish did not write: publish the pair again.`];
   }
+  const refused = items.filter((i) => i.action === 'refused').length;
+  const status = refused === items.length ? 'refused' : refused > 0 ? 'partial' : items.every((i) => i.action === 'unchanged') ? 'unchanged' : dryRun ? 'planned' : 'done';
   const needs = [...new Set(items.flatMap((i) => i.needs ?? []))];
-  return { status: 200, body: { schema: CAD_PUBLISH_SCHEMA, dryRun, source: manifest.source, items, ...(needs.length === 0 ? {} : { needs }) } };
+  return { status: 200, body: { schema: CAD_PUBLISH_SCHEMA, dryRun, status, source: manifest.source, items, ...(needs.length === 0 ? {} : { needs }) } };
 }
 
 interface Context {
@@ -387,18 +459,23 @@ async function publishItem(m: Manifest, sent: ManifestItem, ctx: Context): Promi
   // the pair is stored as the record id its item key writes to
   const pairKey = sent.mold?.pairWith;
   const item: ManifestItem = pairKey === undefined || sent.mold === undefined ? sent : { ...sent, mold: { ...sent.mold, pairWith: ctx.planned.get(pairKey)! } };
-  const base = { key: item.key, kind: item.sentKind ?? item.kind };
+  const intent = cadIntent(m, sent);
+  const base: Omit<CadItemResult, 'action'> = { key: item.key, kind: item.sentKind ?? item.kind, source: intent.source };
   const refused = (reason: string, extra: Partial<CadItemResult> = {}): CadItemResult => ({ ...base, action: 'refused', reason, ...extra });
   const { deps } = ctx;
-  const db = await deps.loadDb();
+  const uow = new UnitOfWork(deps);
+  const db = await uow.deps.loadDb();
   const collection = collectionOf(item.kind);
 
   // which record this item is
   const published = findPublished(db, m, item.key);
+  if (published !== undefined && ([...db.pcbas, ...db.wires, ...(db.mechanicals ?? [])]).filter(r => sameIdentity(r.cadSource, m, item.key)).length > 1) {
+    return refused('Several library records claim this project and item key. Resolve the duplicate source identities first.');
+  }
   let existing: AnyRecord | undefined;
   if (published !== undefined) {
     if (published.collection !== collection) return refused(`It was published before as ${published.collection}/${published.record.id}; a published item keeps its kind.`, { record: recordRef(published.collection, published.record.id) });
-    if (item.adopt === true && item.id !== published.record.id) return refused(`It is already published as ${collection}/${published.record.id}.`, { record: recordRef(collection, published.record.id) });
+    if (item.id !== undefined && item.id !== published.record.id) return refused(`It is already published as ${collection}/${published.record.id}.`, { record: recordRef(collection, published.record.id) });
     existing = published.record;
   } else if (item.id !== undefined) {
     const owner = (db[collection] ?? []).find((r) => r.id === item.id) as AnyRecord | undefined;
@@ -411,6 +488,22 @@ async function publishItem(m: Manifest, sent: ManifestItem, ctx: Context): Promi
   const planned = ctx.planned.get(item.key);
   const target = existing?.id ?? item.id ?? (planned !== undefined && freeId(db, planned) === planned ? planned : freeId(db, item.label));
   const record = recordRef(collection, target);
+
+  const before = existing?.cadSource;
+  const guarded = m.guarded === true;
+  const docs = uow.deps.docs;
+  if (guarded && docs === undefined) return refused('This hub needs catalog document storage for guarded receipts.', { record });
+  if (before !== undefined) {
+    base.previous = { revision: before.revision, ...(before.sequence === undefined ? {} : { sequence: before.sequence }), ...(before.receipt === undefined ? {} : { receipt: before.receipt }) };
+    if (before.variant !== undefined && before.variant !== item.variant) return refused(`This key belongs to variant '${before.variant}'. Select it or publish the other variant under a separate item key.`, { record });
+    if (before.kind !== undefined && before.kind !== item.kind) return refused(`This key belongs to a ${before.kind}. Use a different key for a ${item.kind}.`, { record });
+  }
+  if (existing !== undefined && collection === 'mechanicals') {
+    const expectedKind = item.kind === 'shell' ? 'shell' : item.mechanicalKind ?? 'other';
+    if ((existing as MechanicalDefinition).kind !== expectedKind) return refused(`The target is a ${(existing as MechanicalDefinition).kind} part. Select a ${expectedKind} record or use a new key.`, { record });
+  }
+
+  if (guarded && planned !== target) return refused('The planned destination changed. Dry-run again and check the record id.', { record });
 
   // the files: roles, hashes, bytes
   const roles = KIND_ROLES[item.kind];
@@ -432,13 +525,6 @@ async function publishItem(m: Manifest, sent: ManifestItem, ctx: Context): Promi
     if (sha256(decoded) !== file.sha256) return refused(`${file.name}: the bytes sent do not hash to the sha256 given (hash mismatch). Nothing was written.`, { record });
     if (decoded.byteLength !== file.bytes) return refused(`${file.name}: ${decoded.byteLength} bytes sent, ${file.bytes} declared. Nothing was written.`, { record });
     bytes.set(file.sha256, decoded);
-  }
-
-  // the same revision with the same files: nothing to do
-  const sameFit = (had: CadFitBinding | undefined): boolean =>
-    had === undefined ? item.fitContext === undefined : item.fitContext !== undefined && had.design === item.fitContext.design && had.target === item.fitContext.target && had.sha256 === item.fitContext.sha256;
-  if (existing?.cadSource !== undefined && sameIdentity(existing.cadSource, m, item.key) && existing.cadSource.revision === m.source.revision && fileKey(existing.cadSource.files) === fileKey(item.files) && sameFit(existing.cadSource.fitContext)) {
-    return { ...base, action: 'unchanged', record };
   }
 
   // the slot it was made for: it must exist in the design's latest saved revision
@@ -464,6 +550,56 @@ async function publishItem(m: Manifest, sent: ManifestItem, ctx: Context): Promi
     if ((DOCUMENT_ROLES as readonly string[]).includes(file.role) && bytes.has(file.sha256) && !Buffer.from(bytes.get(file.sha256)!.subarray(0, 5)).equals(Buffer.from('%PDF-'))) return refused(`${file.name}: a ${file.role} is a PDF.`, { record });
   }
 
+  for (const file of item.files) {
+    const length = bytes.get(file.sha256)?.byteLength;
+    if (length !== undefined && length !== file.bytes) return refused(`${file.name}: ${length} bytes held, ${file.bytes} declared. Check the saved file size.`, { record });
+  }
+  const geometry = geometryProblem(item, bytes, guarded);
+  if (geometry !== undefined) return refused(geometry, { record });
+  if (binding !== undefined) base.binding = binding;
+  const sameFit = (had: CadFitBinding | undefined): boolean =>
+    had === undefined ? bound === undefined : bound !== undefined && had.design === bound.binding.design && had.target === bound.binding.target && had.sha256 === bound.binding.sha256;
+  const workingHash = async (): Promise<string> => {
+    const current = (await uow.deps.definitions?.list(collection))?.find((r) => r.id === target);
+    const model = await uow.deps.modelLinks?.get(`${collection}/${target}`);
+    const profile = item.profile === undefined || docs === undefined ? undefined : (await readOwnArt(docs)).view?.profiles?.[target];
+    return cadDigest({ record, current: current ?? existing ?? null, model: model ?? null, profile: profile ?? null });
+  };
+  const accepted = await docs?.read(receiptPath(intent.id));
+  // Old records have no digest; preserve their no-op replay without certifying an unverified variant.
+  const legacyReplay = before !== undefined && before.receipt === undefined && !guarded && item.variant === undefined &&
+    before.revision === m.source.revision && fileKey(before.files) === fileKey(item.files) && sameFit(before.fitContext);
+  if (before?.receipt === intent.id || legacyReplay) {
+    if (legacyReplay) return { ...base, action: 'unchanged', record, changes: [] };
+    if (!isObject(accepted)) return refused('The record names a missing receipt. Restore the original receipt or save a new revision.', { record });
+    if (accepted['pair'] !== item.mold?.pairWith) return refused('The paired mold now resolves to a different record. Check both ids and save a new revision.', { record });
+    const workingChanged = accepted['workingSha256'] !== await workingHash();
+    const notes = workingChanged ? ['The working record changed after acceptance. This replay preserves those edits.'] : [];
+    if (bound?.note !== undefined) notes.push(bound.note);
+    return { ...base, action: 'unchanged', record, changes: [], workingChanged, ...(notes.length ? { notes } : {}), receipt: receiptRef(intent.id) };
+  }
+  if (guarded && bound?.state === 'stale') return refused('Stale fit context. Fetch the latest slot, check the geometry and save the corrected variant before publishing.', { record });
+  if (before?.sequence !== undefined && (m.source.sequence === undefined || m.source.sequence <= before.sequence)) {
+    return refused(`Older or conflicting source sequence. Send a saved revision newer than sequence ${before.sequence}.`, { record });
+  }
+  const seen = await docs?.read(intent.revisionPath);
+  if (seen !== undefined && before?.revision !== m.source.revision) return refused('An older revision was already accepted and superseded. Save a new revision before publishing.', { record });
+  if (guarded && before?.revision === m.source.revision && before.receipt !== undefined) return refused('This saved revision was already accepted with different content. Save a new revision id. The display label may stay the same.', { record });
+  if (accepted !== undefined) return refused('This receipt has already been superseded. Publish a new saved revision.', { record });
+
+  // Include the record, linked model and art the operator saw. File data may arrive after the preview.
+  const expected = cadDigest({ id: intent.id, working: await workingHash(), pair: item.mold?.pairWith ?? null });
+  const changes = [...new Set([...(before?.files ?? []), ...item.files].map((f) => f.role))]
+    .filter((role) => before?.files.find((f) => f.role === role)?.sha256 !== item.files.find((f) => f.role === role)?.sha256);
+  base.changes = [existing === undefined ? 'create record' : 'update provenance', ...changes.map((r) => `file:${r}`)];
+  if (item.profile !== undefined) base.changes.push('profile');
+  if (item.mold !== undefined || (existing as MechanicalDefinition | undefined)?.mould !== undefined) base.changes.push('mold');
+  if (item.stock !== undefined) base.changes.push('stock');
+  if (!sameFit(before?.fitContext)) base.changes.push('fitContext');
+  if (item.expected !== undefined && item.expected !== expected) return refused('Stale preview. The selection, files or working record changed. Dry-run again and review the changes.', { record });
+  if (guarded && !ctx.dryRun && item.expected === undefined) return refused('Run a dry run first and copy this item’s expected token into the publish.', { record });
+  if (ctx.dryRun) base.expected = expected;
+
   // someone editing the record holds it
   if (existing !== undefined) {
     const held = await editLockGate({ method: 'PUT', path: `/api/definitions/${collection}/${existing.id}`, user: ctx.user }, { ...(deps.locks === undefined ? {} : { locks: deps.locks }), ...(deps.lockClock === undefined ? {} : { clock: deps.lockClock }) });
@@ -471,25 +607,30 @@ async function publishItem(m: Manifest, sent: ManifestItem, ctx: Context): Promi
   }
 
   const cadSource: CadSource = {
-    system: m.source.system,
-    project: m.source.project,
-    item: item.key,
-    revision: m.source.revision,
-    ...(m.source.revisionLabel === undefined ? {} : { revisionLabel: m.source.revisionLabel }),
-    ...(m.source.url === undefined ? {} : { url: m.source.url }),
-    ...(m.source.reviewedBy === undefined ? {} : { reviewedBy: m.source.reviewedBy }),
+    ...intent.source,
+    ...(docs === undefined ? {} : { receipt: intent.id }),
     publishedAt: new Date().toISOString(),
-    files: item.files.map((f): CadSourceFile => ({ role: f.role, name: f.name, sha256: f.sha256, bytes: f.bytes })),
     ...(bound === undefined ? {} : { fitContext: bound.binding }),
   };
   const citation = `Published from ${m.source.system} project ${m.source.project}, revision ${m.source.revisionLabel ?? m.source.revision}${m.source.reviewedBy === undefined ? '' : `, reviewed by ${m.source.reviewedBy}`}, by ${ctx.user.name} on ${cadSource.publishedAt.slice(0, 10)}`;
   const action: CadAction = existing === undefined ? 'created' : 'updated';
   const run = (): Promise<CadItemResult> =>
-    stageItem({ m, item, ctx, collection, existing, target, cadSource, citation, bytes, needs }).then(
+    stageItem({ m, item, ctx, collection, existing, target, cadSource, citation, bytes, needs }, uow).then(
       async ({ uow, notes, impact }) => {
         if (bound?.note !== undefined) notes.push(bound.note);
         const result: CadItemResult = { ...base, action, record, ...(needs.length === 0 ? {} : { needs }), ...(impact === undefined ? {} : { impact }), ...(binding === undefined ? {} : { binding }), ...(notes.length === 0 ? {} : { notes }) };
         if (ctx.dryRun) return result;
+        if (docs !== undefined) {
+          result.receipt = receiptRef(intent.id);
+          await docs.write(receiptPath(intent.id), {
+            schema: 'wirehub.cad-receipt/1', ...result, source: cadSource, workingSha256: await workingHash(),
+            ...(item.mold?.pairWith === undefined ? {} : { pair: item.mold.pairWith }),
+            ...(item.fitContext === undefined ? {} : { requestedFit: item.fitContext }),
+            ...(item.profile === undefined ? {} : { profileSha256: cadDigest(item.profile) }),
+            ...(item.modelRole === undefined ? {} : { modelRole: item.modelRole }),
+          });
+          if (seen === undefined) await docs.write(intent.revisionPath, { receipt: intent.id });
+        }
         const message = `CAD publish: ${m.source.system} ${m.source.project} ${m.source.revisionLabel ?? m.source.revision}, ${item.key} → ${collection}/${target}`;
         const committed = await commitUnit(uow, { method: 'POST', path: CAD_PUBLISH_PATH, body: { message }, ...(ctx.requestUser === undefined ? {} : { user: ctx.requestUser }) }, { status: 200, body: null });
         if (committed.status >= 400) return refused(errorOf(committed), { record });
@@ -501,7 +642,7 @@ async function publishItem(m: Manifest, sent: ManifestItem, ctx: Context): Promi
         throw error;
       },
     );
-  return withWriteLock(run);
+  return run();
 }
 
 interface Staging {
@@ -518,9 +659,8 @@ interface Staging {
 }
 
 /** Stage one item in a unit of work: its files, its record, its art and its model. Throws `ItemRefused`. */
-async function stageItem(s: Staging): Promise<{ uow: UnitOfWork; notes: string[]; impact?: CadItemResult['impact'] }> {
+async function stageItem(s: Staging, uow: UnitOfWork): Promise<{ uow: UnitOfWork; notes: string[]; impact?: CadItemResult['impact'] }> {
   const { ctx, item, collection, existing, target } = s;
-  const uow = new UnitOfWork(ctx.deps);
   const as = ctx.requestUser === undefined ? {} : { user: ctx.requestUser };
   const notes: string[] = [];
   const fileOf = (role: string): ManifestFile | undefined => item.files.find((f) => f.role === role);
@@ -579,15 +719,28 @@ async function stageItem(s: Staging): Promise<{ uow: UnitOfWork; notes: string[]
     notes.push(...result.notes.filter((n) => !/already has a board/.test(n)));
     const read = (existing === undefined ? result.definitions?.pcbas : result.updates?.pcbas)?.find((p) => p.id === target);
     if (read === undefined) throw new ItemRefused(`${importer.label} proposed no board '${target}'.`);
+    // Importers supply the board data. Only the hub controls lifecycle, including
+    // the legacy status field and replacement links on a superseded board.
+    const { status: _status, lifecycle: _lifecycle, supersededBy: _replacement, ...boardData } = read;
     const { extras } = proposalOf({ ...result, definitions: {}, updates: {} }, db, new Set());
     if (existing === undefined) {
-      await write({ method: 'POST', path: '/api/definitions/pcbas', body: { ...read, ...(read.status === undefined && read.lifecycle === undefined ? { lifecycle: 'draft' } : {}), src: `${s.citation}; ${read.src}`, ...vendorDocs(undefined), cadSource: s.cadSource } });
+      await write({ method: 'POST', path: '/api/definitions/pcbas', body: { ...boardData, lifecycle: 'draft', src: `${s.citation}; ${read.src}`, ...vendorDocs(undefined), cadSource: s.cadSource } });
     } else {
       const before = existing as PcbaDefinition;
       const current = await ctx.route({ method: 'GET', path: `/api/definitions/pcbas/${existing.id}`, ...as }, uow.deps);
       const etag = current.headers?.['ETag'];
       if (current.status >= 400 || etag === undefined) throw new ItemRefused(errorOf(current));
-      await write({ method: 'PUT', path: `/api/definitions/pcbas/${existing.id}`, headers: { 'if-match': etag }, body: { ...read, ...(item.revision === undefined ? {} : { revision: item.revision }), src: `${s.citation}; ${read.src}`, ...vendorDocs(existing), cadSource: s.cadSource } });
+      const { status, lifecycle, supersededBy } = current.body as PcbaDefinition;
+      await write({ method: 'PUT', path: `/api/definitions/pcbas/${existing.id}`, headers: { 'if-match': etag }, body: {
+        ...boardData,
+        ...(status === undefined ? {} : { status }),
+        ...(lifecycle === undefined ? {} : { lifecycle }),
+        ...(supersededBy === undefined ? {} : { supersededBy }),
+        ...(item.revision === undefined ? {} : { revision: item.revision }),
+        src: `${s.citation}; ${read.src}`,
+        ...vendorDocs(existing),
+        cadSource: s.cadSource,
+      } });
       const old = new Set(before.terminals.map((t) => t.id));
       const next = new Set(read.terminals.map((t) => t.id));
       const designs = (await readAllDesigns(uow.deps.designs)).filter((d) => placesRecord(d, 'pcbas', existing.id)).map((d) => d.id);
@@ -607,7 +760,7 @@ async function stageItem(s: Staging): Promise<{ uow: UnitOfWork; notes: string[]
 
   if (item.kind === 'wire') {
     await stageWire(s, uow, write, vendorDocs, notes);
-    const model = MODEL_ROLES.map((role) => fileOf(role)).find((f) => f !== undefined);
+    const model = item.modelRole === undefined ? MODEL_ROLES.map(fileOf).find((f) => f !== undefined) : fileOf(item.modelRole);
     if (model !== undefined && !ctx.dryRun) await attachModel(s, uow, 'wires', model, s.bytes.get(model.sha256)!);
     return { uow, notes };
   }
@@ -618,6 +771,7 @@ async function stageItem(s: Staging): Promise<{ uow: UnitOfWork; notes: string[]
   if (existing === undefined) {
     const created: MechanicalDefinition & { cadSource: CadSource } = {
       id: target,
+      lifecycle: 'draft',
       label: item.label,
       ...(item.partNumber === undefined ? {} : { partNumber: item.partNumber }),
       ...(item.revision === undefined ? {} : { revision: item.revision }),
@@ -644,7 +798,7 @@ async function stageItem(s: Staging): Promise<{ uow: UnitOfWork; notes: string[]
     await writeOwnArt(uow.deps.docs, own.stored, { ...art, profiles: { ...(art.profiles ?? {}), [target]: { ...item.profile, src: s.citation } } });
     notes.push('Its side view is kept as drawing art for the assembly sheet.');
   }
-  const model = MODEL_ROLES.map((role) => fileOf(role)).find((f) => f !== undefined);
+  const model = item.modelRole === undefined ? MODEL_ROLES.map(fileOf).find((f) => f !== undefined) : fileOf(item.modelRole);
   if (model !== undefined && !ctx.dryRun) await attachModel(s, uow, 'mechanicals', model, s.bytes.get(model.sha256)!);
   if (model === undefined && fileOf('3mf') !== undefined) notes.push('A 3MF is kept with the files; the 3D view needs a step, stl or glb.');
   return { uow, notes };
@@ -663,7 +817,7 @@ async function stageWire(
   const as = ctx.requestUser === undefined ? {} : { user: ctx.requestUser };
   if (item.revision !== undefined) notes.push('A wire stock keeps no revision field: the publish\'s revision is on its cadSource.');
   if (existing === undefined) {
-    await write({ method: 'POST', path: '/api/definitions/wires', body: { id: target, label: item.label, ...(item.partNumber === undefined ? {} : { partNumber: item.partNumber }), ...stock, src: s.citation, ...vendorDocs(undefined), cadSource: s.cadSource } });
+    await write({ method: 'POST', path: '/api/definitions/wires', body: { id: target, label: item.label, ...(item.partNumber === undefined ? {} : { partNumber: item.partNumber }), ...stock, lifecycle: 'draft', src: s.citation, ...vendorDocs(undefined), cadSource: s.cadSource } });
     return;
   }
   const current = await ctx.route({ method: 'GET', path: `/api/definitions/wires/${existing.id}`, ...as }, uow.deps);

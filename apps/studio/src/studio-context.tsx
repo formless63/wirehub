@@ -63,12 +63,13 @@ import {
   type ReactNode,
 } from 'react';
 import { toast } from 'sonner';
-import { notify, usePref } from '@wirehub/editor-react';
+import { IntegrationDetailsContext, notify, usePref } from '@wirehub/editor-react';
 
 import { useSetupMode } from './setup-mode.ts';
 
 import { EMPTY_DB, type DesignId } from './catalog.browser.ts';
 import { loadPartNumberData, partNumbersKey } from './part-numbers.browser.ts';
+import { designDrafts, type LocalDraft } from './design-drafts.ts';
 import { loadMe, meKey, type StudioUser } from './me.browser.ts';
 import { browserDepictions, depictionDefsOf } from './depictions.browser.ts';
 import type { DepictionSource } from '@wirehub/editor-react';
@@ -79,7 +80,7 @@ import { localLayoutStore } from './layout.browser.ts';
 import { workbenchAssets, workbenchDrawings, workbenchPersistence } from './persistence.browser.ts';
 import { cableListKey, dbKey, designKey, designsKey, dropDesignFromLists, loadDb, loadDesign, loadDesigns, type DesignQueryData } from './queries.ts';
 import { applyTheme, initialTheme, isThemeChoice, persistTheme, resolveTheme, storedChoice, watchSystemTheme, type Theme, type ThemeChoice } from './theme.ts';
-import { hydratePrefs } from './prefs.browser.ts';
+import { hydratePrefs, useIntegrationPreference } from './prefs.browser.ts';
 import { useLockClient } from './locks/lock-context.tsx';
 import { designRecord } from './locks/records.ts';
 import { captureDesign, restoreDesign } from './design-undo.ts';
@@ -88,6 +89,7 @@ export interface StudioApi {
   theme: Theme;
   /** light, dark, or follow the system (the default) */
   themeChoice: ThemeChoice;
+  setIntegrationDetails: (show: boolean) => void;
   toggleTheme: () => void;
   setThemeChoice: (choice: ThemeChoice) => void;
 
@@ -104,6 +106,8 @@ export interface StudioApi {
   /** who is signed in (or the local user), for records that say who — `GET /api/me` */
   user: string;
   me: StudioUser | undefined;
+  /** This identity's preferences have settled, including an offline fallback. */
+  prefsReady: boolean;
   /** the board artwork loaded so far — a new identity whenever more lands */
   depictions: DepictionSource;
   /** fetch the artwork a design's parts need; resolves once it is in `depictions` */
@@ -124,6 +128,10 @@ export interface StudioApi {
   apiOffline: boolean;
   /** design ids with an unsaved draft */
   dirtyIds: string[];
+  recoverable: LocalDraft[];
+  draftReview: { draft: LocalDraft; pending: boolean; conflict: boolean } | undefined;
+  resolveDraft: (keep: boolean) => void;
+  clearLocalDrafts: () => void;
 
   /** the id `openCable` most recently resolved, found or not */
   cableId: string | undefined;
@@ -233,6 +241,11 @@ export function StudioProvider({ children }: { children: ReactNode }): JSX.Eleme
   useEffect(() => { void lazyDepictions.refresh(); }, [lazyDepictions]);
   const depictions = useSyncExternalStore(lazyDepictions.subscribe, lazyDepictions.current);
   const loadDepictionsFor = useCallback((d: CableDesign) => lazyDepictions.load(depictionDefsOf(d)), [lazyDepictions]);
+  const meQuery = useQuery({ queryKey: meKey, queryFn: () => loadMe(), staleTime: Infinity });
+  const me = meQuery.data;
+  const [showDetails, setIntegrationDetails] = useIntegrationPreference(me);
+  const scope = me?.role === 'viewer' ? undefined : me?.draftScope;
+  const local = useMemo(() => designDrafts(scope, (message) => toast.warning(message, { id: 'draft-storage' })), [scope]);
   const rawPersistence = useMemo(() => workbenchPersistence(), []);
   const drawings = useMemo(() => workbenchDrawings(), []);
   const assets = useMemo(() => workbenchAssets(), []);
@@ -273,7 +286,9 @@ export function StudioProvider({ children }: { children: ReactNode }): JSX.Eleme
   // the theme the person chose lives with their account: adopt it when the hub's preferences arrive;
   // an account with none saved (a new one) follows the system
   const [savedTheme, saveTheme] = usePref<ThemeChoice | undefined>('theme', undefined, (v): v is ThemeChoice | undefined => isThemeChoice(v));
-  const [prefsLoaded, setPrefsLoaded] = useState(false);
+  const [hydration, setHydration] = useState<{ user: StudioUser; answered: boolean }>();
+  const prefsReady = me !== undefined && hydration?.user === me;
+  const prefsLoaded = prefsReady && hydration?.answered === true;
   const adoptTheme = useCallback((choice: ThemeChoice): void => {
     persistTheme(choice);
     setChoice(choice);
@@ -349,12 +364,9 @@ export function StudioProvider({ children }: { children: ReactNode }): JSX.Eleme
    * ------------------------------------------------------------------ */
 
   /** per design, the draft its save in flight sent — `commitSaved` tells later edits apart by it */
-  const sentDrafts = useRef(new Map<string, CableDesign>());
+  const sentDrafts = useRef(new Map<string, { sent: CableDesign; edited?: CableDesign }>());
   const saveMutation = useMutation({
-    mutationFn: (design: CableDesign) => {
-      sentDrafts.current.set(design.id, design);
-      return rawPersistence.save(design);
-    },
+    mutationFn: (design: CableDesign) => rawPersistence.save(design),
     onSuccess: (outcome, design) => {
       if (outcome.ok) {
         queryClient.setQueryData(designKey(outcome.value.id), { design: outcome.value });
@@ -371,7 +383,7 @@ export function StudioProvider({ children }: { children: ReactNode }): JSX.Eleme
         // the draft is deliberately left exactly as it was — only the stored
         // baseline is invalidated, so a refetch (or reopening the cable)
         // picks up the version that was saved elsewhere
-        toast.error('Changed on disk', { description: STALE_WRITE_DESCRIPTION });
+        toast.error('Changed on disk', { description: 'Your draft is intact. Compare it with the latest save.' });
         void queryClient.invalidateQueries({ queryKey: designKey(design.id) });
       } else if ((outcome.issues ?? []).length === 0) {
         // a refusal without an issue list (a pack's design, say): the server's own sentence and its way out
@@ -422,6 +434,7 @@ export function StudioProvider({ children }: { children: ReactNode }): JSX.Eleme
       // what is about to go, kept for Undo: the design and its drawing details (a deleted design has no released
       // revision, and an upload is never removed, so these two are all there was)
       const before = await captureDesign(rawPersistence, workbenchDrawings(), args.id);
+      if (before === undefined) return { ok: false, message: 'Could not read the design and drawing for Undo. Retry the delete.' };
       const putBack = dropDesignFromLists(queryClient, args.id);
       const outcome = await rawPersistence.remove(args.id, args.confirm).catch((error: unknown): Outcome<{ id: string }> => ({ ok: false, message: error instanceof Error ? error.message : String(error) }));
       if (!outcome.ok) putBack();
@@ -430,21 +443,26 @@ export function StudioProvider({ children }: { children: ReactNode }): JSX.Eleme
         // awaited so a caller reading the cache right after (CableRoute's
         // delete handler, picking what to open next) sees the fresh list
         await invalidateDesignLists();
-        if (before !== undefined) {
-          const gone = before.design;
-          notify.undoable(`Deleted ${displayName(gone.label, 'design')}`, () => {
-            void (async () => {
-              const back = await restoreDesign(before, rawPersistence, workbenchDrawings());
-              if (!back.ok) {
-                notify.error(`Could not restore ${displayName(gone.label, 'design')}`, { description: back.message });
-                return;
-              }
-              queryClient.setQueryData(designKey(gone.id), { design: back.value });
+        const label = displayName(before.design.label, 'design');
+        notify.undoable(`Deleted ${label}`, () => {
+          const restore = async (attempt: () => ReturnType<typeof restoreDesign>): Promise<void> => {
+            const back = await attempt();
+            const restored = back.ok ? back.value : back.restored;
+            if (restored !== undefined) {
+              queryClient.setQueryData(designKey(restored.id), { design: restored });
               await invalidateDesignLists();
-              notify.success(`Restored ${displayName(back.value.label, 'design')}`);
-            })();
-          });
-        }
+            }
+            if (back.ok) notify.success(`Restored ${label}`);
+            else {
+              const retry = back.retry ?? attempt;
+              toast.error(back.restored ? `Restored ${label} · drawing incomplete` : `Could not restore ${label}`, {
+                description: back.message, duration: Infinity,
+                action: { label: 'Retry', onClick: () => void restore(retry) },
+              });
+            }
+          };
+          void restore(() => restoreDesign(before, rawPersistence, workbenchDrawings()));
+        });
       }
       return outcome;
     },
@@ -455,7 +473,26 @@ export function StudioProvider({ children }: { children: ReactNode }): JSX.Eleme
     () => ({
       list: rawPersistence.list,
       load: rawPersistence.load,
-      save: (design) => saveMutation.mutateAsync(design),
+      save: async (design) => {
+        const current = queryClient.getQueryData<DesignQueryData>(designKey(design.id));
+        const base = rawPersistence.baseOf(design.id);
+        if (local.pending.has(design.id) || (current?.etag !== undefined && base !== current.etag && !rawPersistence.superseded(current.etag))) {
+          const message = 'Review the saved changes before saving this draft.';
+          toast.warning(message, { id: 'draft-conflict' });
+          return { ok: false, message };
+        }
+        // One writer per id. Other open cables can save in any order.
+        if (sentDrafts.current.has(design.id)) return { ok: false, message: 'Save already in progress.' };
+        sentDrafts.current.set(design.id, { sent: design });
+        try {
+          const outcome = await saveMutation.mutateAsync(design);
+          if (!outcome.ok) sentDrafts.current.delete(design.id);
+          return outcome;
+        } catch (error) {
+          sentDrafts.current.delete(design.id);
+          throw error;
+        }
+      },
       create: (design) => createMutation.mutateAsync(design),
       duplicate: (id, newId, newLabel) => duplicateMutation.mutateAsync({ id, newId, newLabel }),
       rename: (id, newId, newLabel) => renameMutation.mutateAsync({ id, newId, newLabel }),
@@ -464,6 +501,8 @@ export function StudioProvider({ children }: { children: ReactNode }): JSX.Eleme
     }),
     [
       rawPersistence,
+      queryClient,
+      local,
       saveMutation.mutateAsync,
       createMutation.mutateAsync,
       duplicateMutation.mutateAsync,
@@ -520,8 +559,8 @@ export function StudioProvider({ children }: { children: ReactNode }): JSX.Eleme
       // elsewhere. Dropping the stored copy would leave a draft whose edits go nowhere; keep the last
       // copy as the baseline, marked `gone`, so the editor says so and the draft can still be recovered.
       // (Reopened later with only the draft left in this tab, the draft is its own last copy.)
-      const lastCopy = before?.design ?? drafts.current.get(id);
-      if (next.design === undefined && next.loadError === undefined && lastCopy !== undefined && (openedFor.current === id || drafts.current.has(id))) {
+      const lastCopy = before?.design ?? drafts.current.get(id) ?? local.pending.get(id)?.design;
+      if (next.design === undefined && next.loadError === undefined && lastCopy !== undefined && (openedFor.current === id || drafts.current.has(id) || local.pending.has(id))) {
         return { ...(before ?? {}), design: lastCopy, gone: true };
       }
       if (next.loadError !== undefined && before?.design !== undefined && openedFor.current === id) {
@@ -533,7 +572,7 @@ export function StudioProvider({ children }: { children: ReactNode }): JSX.Eleme
       }
       return next;
     },
-    enabled: requestedId !== undefined,
+    enabled: requestedId !== undefined && !meQuery.isPending,
   });
   // keyed by `requestedId`, not `cableId`: while a new id is still loading,
   // `cableId` deliberately has not advanced yet (see the effect below) and
@@ -550,7 +589,7 @@ export function StudioProvider({ children }: { children: ReactNode }): JSX.Eleme
   }, [invalidateDesignLists]);
 
   useEffect(() => {
-    if (requestedId === undefined) return;
+    if (requestedId === undefined || meQuery.isPending) return;
     if (designQuery.isPending) return; // still loading this id
     if (openedFor.current === requestedId) return; // already initialised this open
     openedFor.current = requestedId;
@@ -561,11 +600,17 @@ export function StudioProvider({ children }: { children: ReactNode }): JSX.Eleme
     if (failed) openedFor.current = undefined;
     setNotFoundId(storedNow === undefined && !failed ? requestedId : undefined);
     const kept = drafts.current.get(requestedId);
+    const pending = local.pending.get(requestedId);
+    if (pending !== undefined && storedNow !== undefined && !designQuery.data?.gone && !isDirty(pending.design, storedNow)) {
+      // The save reached the hub before this tab closed.
+      local.update(requestedId);
+      setDirtyIds([...drafts.current.keys()]);
+    }
     // a draft seeded from this read saves against this read's version; a draft
     // kept from an earlier open keeps the version it was made from
     if (kept === undefined && designQuery.data?.etag !== undefined) rawPersistence.adopt(requestedId, designQuery.data.etag);
     setDesign(storedNow === undefined ? undefined : (kept ?? storedNow));
-  }, [requestedId, designQuery.isPending, designQuery.data, rawPersistence]);
+  }, [requestedId, designQuery.isPending, designQuery.data, rawPersistence, meQuery.isPending, local]);
 
   // A later read (a background refetch on focus or a live event) found a
   // version other than the one the draft is based on — someone else saved.
@@ -595,14 +640,17 @@ export function StudioProvider({ children }: { children: ReactNode }): JSX.Eleme
   const onDesignChange = useCallback(
     (next: CableDesign): void => {
       const id = cableId;
-      if (id === undefined || stored === undefined) return;
+      if (id === undefined || stored?.id !== id || next.id !== id) return;
+      const saving = sentDrafts.current.get(id);
+      if (saving !== undefined) saving.edited = next; // even an undo back to the old baseline
       setDesign(next);
       latestDraft.current = next;
       if (isDirty(next, stored)) drafts.current.set(id, next);
       else drafts.current.delete(id);
+      local.update(id, drafts.current.get(id), rawPersistence.baseOf(id));
       setDirtyIds([...drafts.current.keys()]);
     },
-    [cableId, stored],
+    [cableId, stored, local, rawPersistence],
   );
 
   const commitSaved = useCallback(
@@ -614,14 +662,16 @@ export function StudioProvider({ children }: { children: ReactNode }): JSX.Eleme
       queryClient.setQueryData(designKey(next.id), { design: next });
       // edits made while the save was out are not in `next`: the draft that holds them stays
       // (dirty against the new baseline) instead of being dropped as if it had been saved
-      const sent = sentDrafts.current.get(next.id) ?? next;
+      const saving = sentDrafts.current.get(next.id);
+      const sent = saving?.sent ?? next;
       sentDrafts.current.delete(next.id);
-      const now = next.id === cableId ? latestDraft.current : drafts.current.get(next.id);
-      if (now !== undefined && isDirty(now, sent) && isDirty(now, next)) drafts.current.set(next.id, now);
+      const now = saving?.edited ?? drafts.current.get(next.id);
+      if (now?.id === next.id && isDirty(now, sent) && isDirty(now, next)) drafts.current.set(next.id, now);
       else drafts.current.delete(next.id);
+      local.update(next.id, drafts.current.get(next.id), rawPersistence.baseOf(next.id));
       setDirtyIds([...drafts.current.keys()]);
     },
-    [queryClient, cableId],
+    [queryClient, local, rawPersistence],
   );
 
   /** the open design is gone elsewhere: save the draft as a new design under its id */
@@ -642,13 +692,13 @@ export function StudioProvider({ children }: { children: ReactNode }): JSX.Eleme
 
   const dropDraft = useCallback((id: string): void => {
     drafts.current.delete(id);
+    local.update(id);
     setDirtyIds([...drafts.current.keys()]);
-  }, []);
+  }, [local]);
 
   const reloadCable = useCallback(
     (next: CableDesign): void => {
-      drafts.current.delete(next.id);
-      setDirtyIds([...drafts.current.keys()]);
+      dropDraft(next.id);
       // the open effect re-seeds the draft from the new stored design
       openedFor.current = undefined;
       queryClient.setQueryData(designKey(next.id), { design: next });
@@ -657,18 +707,52 @@ export function StudioProvider({ children }: { children: ReactNode }): JSX.Eleme
       void queryClient.invalidateQueries({ queryKey: designKey(next.id) });
       void invalidateDesignLists();
     },
-    [queryClient, invalidateDesignLists],
+    [queryClient, invalidateDesignLists, dropDraft],
   );
 
-  const meQuery = useQuery({ queryKey: meKey, queryFn: () => loadMe(), staleTime: Infinity });
-  const me = meQuery.data;
+  const recoverable = useMemo(() => [...local.pending.values()], [local, dirtyIds]);
+  const pending = cableId === undefined ? undefined : local.pending.get(cableId);
+  const etag = designQuery.data?.etag;
+  const draftReview = useMemo(() => {
+    if (cableId === undefined || cableId !== requestedId || stored === undefined) return undefined;
+    if (pending !== undefined) return { draft: pending, pending: true, conflict: !gone && pending.base !== etag };
+    const base = rawPersistence.baseOf(cableId);
+    if (gone || !dirtyOpen || design === undefined || etag === undefined || base === etag || rawPersistence.superseded(etag)) return undefined;
+    return { draft: { design, base: base ?? '', at: '' }, pending: false, conflict: true };
+  }, [cableId, requestedId, stored, pending, gone, dirtyOpen, design, etag, rawPersistence, dirtyIds]);
+
+  const resolveDraft = useCallback((keep: boolean): void => {
+    if (!draftReview || !stored || !cableId || sentDrafts.current.has(cableId)) return;
+    const current = queryClient.getQueryData<DesignQueryData>(designKey(cableId));
+    if (current?.design !== stored || current.etag !== etag || Boolean(current.gone) !== gone || (keep && !gone && etag === undefined)) {
+      toast.warning('Check the latest saved copy first.');
+      retryOpen();
+      return;
+    }
+    // A changed baseline is accepted only by the explicit comparison action.
+    if (etag !== undefined) rawPersistence.adopt(cableId, etag);
+    const next = keep ? draftReview.draft.design : stored;
+    latestDraft.current = next;
+    setDesign(next);
+    if (keep && (gone || isDirty(next, stored))) {
+      drafts.current.set(cableId, next);
+      local.update(cableId, next, etag ?? draftReview.draft.base);
+      setDirtyIds([...drafts.current.keys()]);
+    } else dropDraft(cableId);
+  }, [draftReview, stored, cableId, queryClient, etag, gone, retryOpen, rawPersistence, local, dropDraft]);
+
   const user = me?.name ?? 'local';
   // a viewer reads: the lock client never asks for a lease on their behalf (the hub would answer 403)
   useEffect(() => { lockClient?.setReadOnly(me?.role === 'viewer'); }, [lockClient, me?.role]);
   // this person's preferences from the hub (pins, theme, column choices); this browser's copy answers until then
   useEffect(() => {
-    if (me !== undefined) void hydratePrefs(me.name).then((answered) => { if (answered) setPrefsLoaded(true); });
-  }, [me?.name]); // eslint-disable-line react-hooks/exhaustive-deps
+    if (me === undefined) return;
+    let current = true;
+    void hydratePrefs(me.name).catch(() => false).then((answered) => {
+      if (current) setHydration({ user: me, answered });
+    });
+    return () => { current = false; };
+  }, [me]);
   const [newCableOpen, setNewCableOpen] = useState(false);
   const openNewCableWizard = useCallback((): void => setNewCableOpen(true), []);
   const closeNewCableWizard = useCallback((): void => setNewCableOpen(false), []);
@@ -678,12 +762,14 @@ export function StudioProvider({ children }: { children: ReactNode }): JSX.Eleme
       theme,
       toggleTheme,
       themeChoice,
+      setIntegrationDetails,
       setThemeChoice,
       db,
       dbReady,
       partNumbers,
       user,
       me,
+      prefsReady,
       depictions,
       loadDepictionsFor,
       persistence,
@@ -697,6 +783,10 @@ export function StudioProvider({ children }: { children: ReactNode }): JSX.Eleme
       designs,
       apiOffline,
       dirtyIds,
+      recoverable,
+      draftReview,
+      resolveDraft,
+      clearLocalDrafts: local.clear,
       cableId,
       notFoundId,
       loadError,
@@ -722,12 +812,14 @@ export function StudioProvider({ children }: { children: ReactNode }): JSX.Eleme
       theme,
       toggleTheme,
       themeChoice,
+      setIntegrationDetails,
       setThemeChoice,
       db,
       dbReady,
       partNumbers,
       user,
       me,
+      prefsReady,
       depictions,
       loadDepictionsFor,
       persistence,
@@ -741,6 +833,10 @@ export function StudioProvider({ children }: { children: ReactNode }): JSX.Eleme
       designs,
       apiOffline,
       dirtyIds,
+      recoverable,
+      draftReview,
+      resolveDraft,
+      local,
       cableId,
       notFoundId,
       loadError,
@@ -763,5 +859,7 @@ export function StudioProvider({ children }: { children: ReactNode }): JSX.Eleme
     ],
   );
 
-  return <StudioContext.Provider value={value}>{children}</StudioContext.Provider>;
+  return <StudioContext.Provider value={value}>
+    <IntegrationDetailsContext.Provider value={showDetails}>{children}</IntegrationDetailsContext.Provider>
+  </StudioContext.Provider>;
 }

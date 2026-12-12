@@ -70,7 +70,8 @@
   background: var(--raised); border: 1px solid var(--line2); border-bottom-width: 2px; border-radius: var(--r-xs);
 }
 
-/* drawer */
+/* A modal drawer sits above its backdrop. Dialogs opened inside it sit above both. */
+.cs-ui-overlay.cs-ui-drawer-overlay { z-index: 49; }
 .cs-ui-drawer {
   position: fixed; z-index: 50; top: 0; right: 0; bottom: 0; display: flex; flex-direction: column;
   background: var(--panel); color: var(--ink); border-left: 1px solid var(--line2); box-shadow: var(--elev-3);

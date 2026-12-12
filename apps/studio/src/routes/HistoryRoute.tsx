@@ -7,7 +7,7 @@
  * token's changes), which can be undone together (`CheckpointPanel`).
  */
 
-import { Button, DataTable, FilterChip, Input, Page, PageBody, SidePanel, Toolbar, type DataColumn } from '@wirehub/editor-react';
+import { authorLabel, integrationLabel, useIntegrationDetails, Button, DataTable, FilterChip, Input, Page, PageBody, SidePanel, Toolbar, type DataColumn } from '@wirehub/editor-react';
 import { Link, useNavigate, useSearch } from '@tanstack/react-router';
 import { useCallback, useEffect, useMemo, useState, type JSX } from 'react';
 
@@ -60,10 +60,10 @@ const touched = (entry: HistoryEntry, names: RecordNames): string => {
   return [...labels, ...(files === 0 ? [] : [`${files} ${files === 1 ? 'file' : 'files'}`])].join(', ');
 };
 
-const columnsOf = (names: RecordNames): DataColumn<HistoryEntry>[] => [
+const columnsOf = (names: RecordNames, details: boolean): DataColumn<HistoryEntry>[] => [
   { id: 'when', header: 'When', width: 140, cell: (e) => <span title={e.at}>{historyTime(e.at)}</span>, sortValue: (e) => e.at },
-  { id: 'who', header: 'Who', width: 120, cell: (e) => <span title={e.by.email === undefined ? e.by.name : `${e.by.name} <${e.by.email}>`}>{e.by.name.replace(/ \(agent draft grant\)$/, '')}</span>, sortValue: (e) => e.by.name },
-  { id: 'change', header: 'Change', width: 360, cell: (e) => <span title={historyRaw(e)}>{historySummary(e, names)}</span>, sortValue: (e) => historySummary(e, names) },
+  { id: 'who', header: 'Who', width: 120, cell: (e) => <span title={e.by.email === undefined ? authorLabel(e.by.name, details) : `${authorLabel(e.by.name, details)} <${e.by.email}>`}>{authorLabel(e.by.name, details)}</span>, sortValue: (e) => authorLabel(e.by.name, details) },
+  { id: 'change', header: 'Change', width: 360, cell: (e) => <span title={historyRaw(e, details)}>{historySummary(e, names, details)}</span>, sortValue: (e) => historySummary(e, names, details) },
   { id: 'touches', header: 'Touched', width: 220, defaultHidden: true, cell: (e) => <span className="text-dim" title={touched(e, names)}>{touched(e, names)}{e.more === undefined ? '' : ` +${e.more} more`}</span> },
   { id: 'source', header: 'Source', width: 90, defaultHidden: true, cell: (e) => e.source, sortValue: (e) => e.source },
   { id: 'version', header: 'Version', width: 80, mono: true, defaultHidden: true, cell: (e) => (e.version === undefined ? '' : `v${e.version}`) },
@@ -84,7 +84,8 @@ export function HistoryRoute(): JSX.Element {
   const [open, setOpen] = useState<string>();
   const [when, setWhen] = useState<string>();
   const names = useRecordNames();
-  const columns = useMemo(() => columnsOf(names), [names]);
+  const details = useIntegrationDetails();
+  const columns = useMemo(() => columnsOf(names, details), [names, details]);
 
   const load = useCallback(
     async (before?: string) => {
@@ -123,13 +124,13 @@ export function HistoryRoute(): JSX.Element {
   const whoOptions = useMemo(
     () => [
       { value: ALL_TOKENS, label: 'Everyone' },
-      ...people.map((p) => ({ value: `person:${p.value}`, label: p.label })),
+      ...people.map((p) => ({ value: `person:${p.value}`, label: authorLabel(p.label, details) })),
       // the token's own name (History's label is `Name via token <name> (…)`), and how many changes
-      ...checkpoints.map((c) => ({ value: `token:${c.token}`, label: `Agent ${c.label.replace(/^.* via token /, '').replace(/ \(.*\)$/, '')} (${c.sets})` })),
-      ...(token !== undefined && !checkpoints.some((c) => c.token === token) ? [{ value: `token:${token}`, label: 'Agent' }] : []),
-      ...(filters.person !== undefined && !people.some((p) => p.value === filters.person) ? [{ value: `person:${filters.person}`, label: filters.person }] : []),
+      ...checkpoints.map((c) => ({ value: `token:${c.token}`, label: details ? `Token ${c.label.replace(/^.* via token /, '').replace(/ \(.*\)$/, '')} (${c.sets})` : `Token ${c.token.slice(0, 8)} (${c.sets})` })),
+      ...(token !== undefined && !checkpoints.some((c) => c.token === token) ? [{ value: `token:${token}`, label: 'Token' }] : []),
+      ...(filters.person !== undefined && !people.some((p) => p.value === filters.person) ? [{ value: `person:${filters.person}`, label: authorLabel(filters.person, details) }] : []),
     ],
-    [checkpoints, token, people, filters.person],
+    [details, checkpoints, token, people, filters.person],
   );
   const who = token !== undefined ? `token:${token}` : filters.person !== undefined ? `person:${filters.person}` : ALL_TOKENS;
   const setFilter = (next: HubHistoryQuery): void => {
@@ -228,7 +229,7 @@ export function HistoryRoute(): JSX.Element {
           {capabilities.note}
         </p>
       ) : null}
-      {error !== undefined ? <div role="alert" className="px-4 py-2 text-err">{error}</div> : null}
+      {error !== undefined ? <div role="alert" className="px-4 py-2 text-err">{integrationLabel(error, details)}</div> : null}
       {token === undefined || capabilities?.checkpoints !== true ? null : (
         <CheckpointPanel
           key={token}
@@ -242,7 +243,7 @@ export function HistoryRoute(): JSX.Element {
       <PageBody
         panel={
           entry === undefined ? undefined : (
-            <SidePanel title={historySummary(entry, names)} subtitle={`${entry.by.name} · ${historyTime(entry.at)}${entry.version === undefined ? '' : ` · v${entry.version}`}`} onClose={() => setOpen(undefined)} label="Change details">
+            <SidePanel title={historySummary(entry, names, details)} subtitle={`${authorLabel(entry.by.name, details)} · ${historyTime(entry.at)}${entry.version === undefined ? '' : ` · v${entry.version}`}`} onClose={() => setOpen(undefined)} label="Change details">
               <div className="flex flex-col gap-3">
                 <div className="flex flex-wrap gap-x-2 text-xs text-dim">
                   {entry.touches
@@ -255,7 +256,7 @@ export function HistoryRoute(): JSX.Element {
                 <EntryDetail id={entry.id} />
                 <details className="text-xs text-dim" data-testid="history-raw">
                   <summary className="cursor-pointer text-faint">Raw</summary>
-                  <pre className="m-0 mt-1 max-h-[160px] overflow-auto whitespace-pre-wrap font-mono text-2xs">{historyRaw(entry)}{`\n\nby: ${entry.by.email === undefined ? entry.by.name : `${entry.by.name} <${entry.by.email}>`}\nsource: ${entry.source}\nat: ${entry.at}`}</pre>
+                  <pre className="m-0 mt-1 max-h-[160px] overflow-auto whitespace-pre-wrap font-mono text-2xs">{historyRaw(entry, details)}{`\n\nby: ${entry.by.email === undefined ? authorLabel(entry.by.name, details) : `${authorLabel(entry.by.name, details)} <${entry.by.email}>`}\nsource: ${integrationLabel(entry.source, details)}\nat: ${entry.at}`}</pre>
                 </details>
               </div>
             </SidePanel>

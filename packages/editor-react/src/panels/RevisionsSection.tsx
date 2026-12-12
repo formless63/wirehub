@@ -6,6 +6,8 @@
  * address of its 3D model with the revision, so it can be compared later.
  */
 
+import { authorLabel, useIntegrationDetails } from '../integration-details.ts';
+import { sourceLabel } from './source-label.ts';
 import { useCallback, useEffect, useMemo, useRef, useState, type JSX } from 'react';
 
 import type { ArtworkAdapter } from '../artwork.ts';
@@ -47,6 +49,7 @@ export function RevisionsSection(props: {
   onView?: (view: RevisionsView) => void;
 }): JSX.Element | null {
   const { kind, id } = props;
+  const details = useIntegrationDetails();
   const [view, setView] = useState<RevisionsView | undefined>(undefined);
   const [error, setError] = useState<string | undefined>(undefined);
   // the save found nothing changed: offer to save the same state again on purpose
@@ -228,7 +231,7 @@ export function RevisionsSection(props: {
                 <span className="cs-small">
                   {' '}
                   · {day(r.savedAt)}
-                  {r.savedBy === undefined ? '' : ` · ${r.savedBy}`}
+                  {r.savedBy === undefined ? '' : ` · ${authorLabel(r.savedBy, details)}`}
                   {r.partNumber === undefined ? '' : ` · ${r.partNumber}`}
                   {r.hasArt ? ' · art' : ''}
                   {r.model === undefined ? '' : ' · 3D'}
@@ -305,7 +308,7 @@ export function RevisionsSection(props: {
                     {r.note === undefined || r.note === '' ? null : <p style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>{r.note}</p>}
                     <details>
                       <summary>Reference</summary>
-                      <p style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>{r.src}</p>
+                      <p style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>{sourceLabel(r.src, details)}</p>
                     </details>
                   </li>
                 ))}

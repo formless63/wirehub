@@ -491,6 +491,8 @@ export {
   breakoutsOf,
   breakoutViews,
   inScope,
+  continuousRuns,
+  continuousCutMm,
   passThroughRuns,
   removeBreakout,
   segmentElectricalPaths,
@@ -505,6 +507,7 @@ export type {
   BreakoutView,
   FateOptions,
   LegOptions,
+  ContinuousRun,
   PassThroughRun,
   SplitOptions,
   ThroughPair,
@@ -742,6 +745,7 @@ export { BUILT_IN_PRESETS, availabilityOf, boardFacts, explore, overrideProblems
 export type { BomLine, ChoiceDim, Combo, ComboChoice, ConnectRequirement, EncloseRequirement, EnclosurePreset, Exploration, ExploreContext, ExploreOverride, FirmwareCandidate, FirmwareTargetRef, NativeBoardFacts, OverrideKind, PrinterCandidate, Requirement, UnknownFact, Verdict } from './explore.ts';
 
 // ---- fit context: what one part (a mold, a cable-end shell) has to fit, for a CAD system ----
+export { cadFitDocument, type CadFitDocument } from './fit-context-handoff.ts';
 export { FIT_CONTEXT_HASHED, FIT_CONTEXT_SCHEMA, FIT_TARGET_KINDS, FitTargetMissing, buildFitContext, fitContextCanonical, fitContextChanges, fitTargetText, parseFitTarget } from './fit-context.ts';
 export type { FitConductor, FitConnector, FitContext, FitContextBody, FitContextSection, FitContextDesign, FitEnd, FitModel, FitModelResolver, FitPart, FitStock, FitTarget, FitTargetKind } from './fit-context.ts';
 export { MAX_MOLD_EXITS, MOLD_BODIES, moldIssues, moldProblems, normaliseMold, unitVector } from './mold.ts';

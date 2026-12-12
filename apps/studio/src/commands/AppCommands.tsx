@@ -28,7 +28,7 @@ const PAGE_KEYWORDS: Readonly<Record<string, readonly string[]>> = {
   '/jobs': ['workshop', 'import', 'tool runs', 'queue'],
   '/explore': ['alternatives', 'combinations', 'configurations'],
   '/resolver': ['find', 'devices', 'connect'],
-  '/account/tokens': ['mcp', 'api', 'agent', 'token'],
+  '/account/tokens': ['api', 'token'],
 };
 
 const VIEWS: readonly { key: CableView; label: string }[] = [

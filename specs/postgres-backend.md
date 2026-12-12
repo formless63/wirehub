@@ -2398,6 +2398,28 @@ GRANT SELECT, INSERT, UPDATE, DELETE ON studio.idempotency_key TO studio_app;
 GRANT SELECT ON studio.idempotency_key TO studio_ro;
 ```
 
+Large design batches can include unit 100000. Test records use the same unit ID format as lookup.
+
+```sql ddl
+-- 0045_unit_index — support test results for units beyond position 99999
+-- Match UNIT_ID for the one-based place within a design batch. The API also checks
+-- safe-integer precision and that the requested place exists in that particular batch.
+ALTER TABLE studio.inv_unit_test
+  DROP CONSTRAINT inv_unit_test_unit_id_check,
+  ADD CONSTRAINT inv_unit_test_unit_id_check
+    CHECK (unit_id ~ '^bat-[0-9a-f]{10}\.[1-9][0-9]{0,15}$');
+```
+
+A build can name a lineup variant. Both the hold and its completed batches keep the selection.
+
+```sql ddl
+-- 0046_build_variant — preserve the selected lineup variant independently of later catalog edits
+ALTER TABLE studio.inv_reservation ADD COLUMN build_variant jsonb
+  CHECK (build_variant IS NULL OR jsonb_typeof(build_variant) = 'object');
+ALTER TABLE studio.inv_batch ADD COLUMN build_variant jsonb
+  CHECK (build_variant IS NULL OR (item_kind = 'designs' AND jsonb_typeof(build_variant) = 'object'));
+```
+
 ---
 
 ## 4. PgStore

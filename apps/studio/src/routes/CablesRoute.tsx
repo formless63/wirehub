@@ -25,6 +25,7 @@ import { IconFilter, IconStack2 } from '@tabler/icons-react';
 import { Button, Checkbox, Chip, DataTable, LifecycleChip, FilterChip, FilterMenu, Input, KeyValues, Page, PageBody, Popover, SidePanel, Toolbar, type DataColumn, type FilterGroup } from '@wirehub/editor-react';
 import { DESIGN_KIND_LABELS, DESIGN_KINDS, LIFECYCLE_LABELS, LIFECYCLE_STATES, designKind, isLifecycleState, lifecycleFromStatus, lifecycleOf, type DesignKind, type LifecycleState, type PartRoute } from '@wirehub/model';
 
+import { DesignLinks } from './DesignLinks.tsx';
 import type { CableListEntry } from '../cable-list.ts';
 import { offlineCopyFrom } from '../catalog.browser.ts';
 import { useIsNarrow } from '../hooks/useIsNarrow.ts';
@@ -458,7 +459,6 @@ export function CablesRoute(): JSX.Element {
 
   const chosen = entries.find((e) => e.id === selected);
   const open = (id: string): void => void navigate({ to: '/cables/$id', params: { id }, search: { view: 'build' } });
-  const products = chosen === undefined ? '' : productText(chosen);
 
   return (
     <Page testId="cables">
@@ -534,6 +534,14 @@ export function CablesRoute(): JSX.Element {
         />
       ) : null}
 
+      {studio.recoverable.length > 0 ? (
+        <div className="flex flex-wrap items-center gap-2 border-b border-line px-4 py-2 text-xs">
+          <span className="text-warn">Recover drafts</span>
+          {studio.recoverable.map(({ design }) => (
+            <Link key={design.id} className="text-accent hover:underline" to="/cables/$id" params={{ id: design.id }}>{design.label}</Link>
+          ))}
+        </div>
+      ) : null}
       {ownWork ? null : <NewHubStrip firstDesign={entries[0]?.id} onNewDesign={studio.openNewCableWizard} />}
 
       <PageBody
@@ -561,10 +569,13 @@ export function CablesRoute(): JSX.Element {
               }
             >
               <RecordCover key={chosen.id} kind="designs" id={chosen.id} label={chosen.label} editable={!listOffline && studio.me?.role !== 'viewer'} caption="Shared cover · design list and editor" />
+              {!listOffline && <DesignLinks id={chosen.id} rev={chosen.rev} label={chosen.revLabel} />}
               <KeyValues
                 items={[
                   ['Part number', partNumberDisplay(chosen.partNumber).text],
-                  ['Product', products === '' ? '—' : products],
+                  ['Product', chosen.products?.length ? <div className="flex flex-col">{chosen.products.map(p =>
+                    <Link key={p.product + '/' + p.variant} className="underline" to="/products/$id" params={{ id: p.product }}>{p.productLabel} · {p.variantLabel}</Link>
+                  )}</div> : '—'],
                   ['Source end', chosen.source || '—'],
                   ['Destination', destinationText(chosen) || '—'],
                   ['Wire', (chosen.wires ?? []).map(wireText).join(' + ') || '—'],

@@ -29,12 +29,20 @@ export function Drawer({ open, title, onClose, children, footer, width = 380, mo
   return (
     <Dialog.Root open={open} modal={modal} onOpenChange={(next) => { if (!next) onClose(); }}>
       <Dialog.Portal container={container}>
-        {modal ? <Dialog.Overlay className="cs-ui-overlay" /> : null}
+        {modal ? <Dialog.Overlay className="cs-ui-overlay cs-ui-drawer-overlay" /> : null}
         <Dialog.Content
           className="cs-ui-drawer"
           style={{ width: `min(${width}px, 100vw)` }}
           data-testid={testId}
           aria-describedby={undefined}
+          onOpenAutoFocus={(event) => {
+            // As in Dialog, focusing the Close icon opens its tooltip and consumes the first Escape.
+            const body = (event.currentTarget as HTMLElement).querySelector<HTMLElement>('.cs-ui-drawer-body');
+            if (body) {
+              event.preventDefault();
+              body.focus();
+            }
+          }}
           onInteractOutside={(event) => { if (!modal) event.preventDefault(); }}
         >
           <header className="cs-ui-drawer-head">
@@ -43,7 +51,7 @@ export function Drawer({ open, title, onClose, children, footer, width = 380, mo
               <IconButton label="Close" size="xs" icon={<IconX size={15} aria-hidden />} />
             </Dialog.Close>
           </header>
-          <div className="cs-ui-drawer-body">{children}</div>
+          <div className="cs-ui-drawer-body" tabIndex={-1}>{children}</div>
           {footer === undefined ? null : <footer className="cs-ui-drawer-foot">{footer}</footer>}
         </Dialog.Content>
       </Dialog.Portal>

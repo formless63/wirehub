@@ -22,12 +22,16 @@ export function loadDocsIndex(): Promise<readonly DocsEntry[]> {
   return loaded;
 }
 
+export const optionalHelp = (path: string): boolean =>
+  path.startsWith('reference/mcp/') || path === 'integrations/#agents-through-mcp' || path === 'reference/integration/#agents';
+
 /** Entries whose heading or page title contains every word of `query`, headings before pages, best first. */
-export function searchDocs(index: readonly DocsEntry[], query: string, limit = 6): DocsEntry[] {
+export function searchDocs(index: readonly DocsEntry[], query: string, limit = 6, details = false): DocsEntry[] {
   const words = query.toLowerCase().split(/[^\p{L}\p{N}_]+/u).filter((word) => word !== '');
   if (words.length === 0) return [];
   const scored: { entry: DocsEntry; score: number }[] = [];
   for (const entry of index) {
+    if (!details && optionalHelp(entry.path)) continue;
     const heading = entry.heading.toLowerCase();
     const title = entry.title.toLowerCase();
     let score = 0;

@@ -6,8 +6,8 @@
  * nothing). Shown above the History list when it is filtered to a token.
  */
 
-import { Button, Chip, ConfirmDialog, type Tone } from '@wirehub/editor-react';
-import { IconArrowBackUp, IconRobot } from '@tabler/icons-react';
+import { authorLabel, integrationLabel, useIntegrationDetails, Button, Chip, ConfirmDialog, type Tone } from '@wirehub/editor-react';
+import { IconArrowBackUp, IconKey } from '@tabler/icons-react';
 import { useCallback, useEffect, useState, type JSX } from 'react';
 import { toast } from 'sonner';
 
@@ -23,6 +23,7 @@ const ACTION: Readonly<Record<CheckpointSubject['action'], { label: string; tone
 };
 
 export function CheckpointPanel(props: { token: string; onUndone?: () => void }): JSX.Element {
+  const details = useIntegrationDetails();
   const [detail, setDetail] = useState<CheckpointDetail>();
   const [error, setError] = useState<string>();
   const [confirming, setConfirming] = useState(false);
@@ -53,29 +54,29 @@ export function CheckpointPanel(props: { token: string; onUndone?: () => void })
     setBusy(false);
     setConfirming(false);
     if (!out.ok) {
-      toast.error('Nothing was undone', { description: `${out.error}${out.hint === undefined ? '' : ` ${out.hint}`}` });
+      toast.error('Nothing was undone', { description: integrationLabel(`${out.error}${out.hint === undefined ? '' : ` ${out.hint}`}`, details) });
       await load();
       return;
     }
     const n = out.value.restored.subjects.length;
-    toast.success(`Undid the agent's work on ${n} ${n === 1 ? 'record' : 'records'}`, {
-      description: ['Saved as one new change; the history keeps the agent’s changes too.', ...(out.value.skipped ?? [])].join(' '),
+    toast.success(`Undid changes to ${n} ${n === 1 ? 'record' : 'records'}`, {
+      description: ['Saved as one new change. Earlier changes remain in History.', ...(out.value.skipped ?? []).map((line) => integrationLabel(line, details))].join(' '),
     });
     await load();
     props.onUndone?.();
   }
 
-  if (error !== undefined) return <div role="alert" className="px-4 py-2 text-xs text-err">{error}</div>;
+  if (error !== undefined) return <div role="alert" className="px-4 py-2 text-xs text-err">{integrationLabel(error, details)}</div>;
   if (detail === undefined) return <div className="px-4 py-2 text-xs text-faint">Loading the checkpoint…</div>;
   const c = detail.checkpoint;
   const pending = detail.subjects.filter((s) => s.action !== 'none');
   const blocked = detail.subjects.filter((s) => s.blocked !== undefined);
   return (
-    <section className="mx-4 my-2 rounded-md border border-line bg-panel px-3 py-2" data-testid="checkpoint" data-token={c.token} aria-label="Agent checkpoint">
+    <section className="mx-4 my-2 rounded-md border border-line bg-panel px-3 py-2" data-testid="checkpoint" data-token={c.token} aria-label="Token checkpoint">
       <div className="flex flex-wrap items-center gap-2">
-        <IconRobot size={16} className="text-dim" aria-hidden />
-        <span className="text-sm font-semibold text-ink">Agent checkpoint</span>
-        <span className="min-w-0 truncate text-xs text-dim" title={c.label}>{c.label.replace(/ \(agent draft grant\)$/, '')}</span>
+        <IconKey size={16} className="text-dim" aria-hidden />
+        <span className="text-sm font-semibold text-ink">Token checkpoint</span>
+        <span className="min-w-0 truncate text-xs text-dim" title={authorLabel(c.label, details)}>{authorLabel(c.label, details)}</span>
         <span className="text-xs text-faint">
           {c.sets} {c.sets === 1 ? 'change' : 'changes'} · {historyTime(c.firstAt)}{c.firstAt === c.lastAt ? '' : ` – ${historyTime(c.lastAt)}`}
         </span>
@@ -83,11 +84,11 @@ export function CheckpointPanel(props: { token: string; onUndone?: () => void })
         <Button
           variant="primary"
           disabled={!detail.restorable}
-          title={detail.restorable ? 'Bring every record this agent changed back to how it was before, as one new change' : blocked.length > 0 ? 'Some records cannot be undone with the rest; see below' : 'Everything is already back as it was'}
+          title={detail.restorable ? 'Bring every record the token changed back to how it was before, as one new change' : blocked.length > 0 ? 'Some records cannot be undone with the rest; see below' : 'Everything is already back as it was'}
           onClick={() => setConfirming(true)}
           data-testid="checkpoint-undo"
         >
-          <IconArrowBackUp size={14} /> Undo this agent’s work
+          <IconArrowBackUp size={14} /> Undo these changes
         </Button>
       </div>
       <ul className="m-0 mt-1.5 flex list-none flex-col gap-1 p-0" data-testid="checkpoint-subjects">
@@ -96,16 +97,16 @@ export function CheckpointPanel(props: { token: string; onUndone?: () => void })
             <Chip tone={s.blocked === undefined ? ACTION[s.action].tone : 'err'}>{s.blocked === undefined ? ACTION[s.action].label : 'blocked'}</Chip>
             <span className="text-ink" title={s.label}>{subjectName(s)}</span>
             <span className="text-faint">{s.parts.join(', ')}</span>
-            {s.blocked === undefined ? null : <span className="text-err">{s.blocked}</span>}
+            {s.blocked === undefined ? null : <span className="text-err">{integrationLabel(s.blocked, details)}</span>}
           </li>
         ))}
         {detail.skipped.map((line) => (
-          <li key={line} className="text-xs text-faint">{line}</li>
+          <li key={line} className="text-xs text-faint">{integrationLabel(line, details)}</li>
         ))}
       </ul>
       <ConfirmDialog
         open={confirming}
-        title="Undo this agent’s work?"
+        title="Undo these changes?"
         confirmLabel="Undo"
         destructive={pending.some((s) => s.action === 'remove')}
         busy={busy}
@@ -113,8 +114,8 @@ export function CheckpointPanel(props: { token: string; onUndone?: () => void })
         onConfirm={() => void undo()}
       >
         <p className="m-0">
-          {pending.length} {pending.length === 1 ? 'record goes' : 'records go'} back to how {pending.length === 1 ? 'it was' : 'they were'} before the agent began
-          {pending.some((s) => s.action === 'remove') ? '; records the agent created are deleted' : ''}. It is saved as one new change, so it can be undone in turn.
+          {pending.length} {pending.length === 1 ? 'record goes' : 'records go'} back to how {pending.length === 1 ? 'it was' : 'they were'} before this checkpoint
+          {pending.some((s) => s.action === 'remove') ? '; records created with this token are deleted' : ''}. It is saved as one new change, so it can be undone in turn.
         </p>
       </ConfirmDialog>
     </section>

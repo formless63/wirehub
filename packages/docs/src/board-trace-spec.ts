@@ -29,6 +29,7 @@ export interface BoardFindingRow {
   kind: TraceFindingKind;
   code: string;
   where: string;
+  disputed?: [string, string];
   message: string;
 }
 
@@ -45,7 +46,7 @@ export function deriveBoardTrace(design: CableDesign, db: Db, ports: readonly Po
   const paths = new Map<string, BoardPathRow>();
   const findings = new Map<string, BoardFindingRow>();
   for (const from of ports) {
-    const result = traceConductor(design, db, { instance: from.instance, terminal: from.terminal });
+    const result = traceConductor(design, db, from);
     for (const end of result.reached) {
       const to = portByKey.get(end.terminal.key);
       if (to === undefined || compareStrings(from.key, to.key) >= 0) continue;
@@ -63,7 +64,7 @@ export function deriveBoardTrace(design: CableDesign, db: Db, ports: readonly Po
     for (const finding of result.findings) {
       const where = finding.ref === undefined ? finding.instance ?? '' : `${finding.instance ?? ''} ${finding.ref}`.trim();
       const key = `${finding.code}|${where}|${finding.message}`;
-      if (!findings.has(key)) findings.set(key, { kind: finding.kind, code: finding.code, where, message: finding.message });
+      if (!findings.has(key)) findings.set(key, { kind: finding.kind, code: finding.code, where, ...(finding.disputed === undefined ? {} : { disputed: finding.disputed }), message: finding.message });
     }
   }
   return {

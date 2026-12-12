@@ -10,6 +10,7 @@
  */
 
 import { IconArrowBackUp, IconHistory, IconX } from '@tabler/icons-react';
+import { authorLabel, sourceLabel, useIntegrationDetails } from '@wirehub/editor-react';
 import { Dialog } from 'radix-ui';
 import { useCallback, useEffect, useMemo, useState, type JSX } from 'react';
 import { toast } from 'sonner';
@@ -29,20 +30,21 @@ const PRIMARY =
 export function EntrySummary(props: { entry: HistoryEntry; showTouches?: boolean }): JSX.Element {
   const { entry } = props;
   const names = useRecordNames();
-  const who = entry.by.email === undefined ? entry.by.name : `${entry.by.name} <${entry.by.email}>`;
+  const details = useIntegrationDetails();
+  const who = entry.by.email === undefined ? authorLabel(entry.by.name, details) : `${authorLabel(entry.by.name, details)} <${entry.by.email}>`;
   return (
     <div className="min-w-0">
       <div className="flex flex-wrap items-center gap-x-1.5 text-xs">
         <span className="font-medium text-ink" title={who}>
-          {entry.by.name}
+          {authorLabel(entry.by.name, details)}
         </span>
         <span className="text-faint" title={entry.at}>
           {historyTime(entry.at)}
         </span>
         {entry.version === undefined ? null : <span className="font-mono text-2xs text-faint">v{entry.version}</span>}
       </div>
-      <div className="truncate text-xs text-dim" title={historyRaw(entry)}>
-        {historySummary(entry, names)}
+      <div className="truncate text-xs text-dim" title={historyRaw(entry, details)}>
+        {historySummary(entry, names, details)}
       </div>
       {props.showTouches === false || entry.touches.length === 0 ? null : (
         <ul className="m-0 mt-0.5 flex list-none flex-wrap gap-1 p-0" data-testid="history-touches">
@@ -99,13 +101,34 @@ function brief(value: unknown, max?: number): string {
 }
 const structured = (c: FieldChange): boolean => [c.before, c.after].some((v) => typeof v === 'object' && v !== null);
 
+// Transform presentation copies after computing the diff. A changed source stays visible
+// even if both values share a neutral label. Leave user fields, file names and IDs intact.
+function displayValue(path: string, value: unknown): unknown {
+  if (Array.isArray(value)) return value.map((item) => displayValue(path, item));
+  if (value !== null && typeof value === 'object') {
+    return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, displayValue(`${path}.${k}`, v)]));
+  }
+  if (typeof value !== 'string') return value;
+  if (/(?:^|\.)(cadSource|source)\.system$/.test(path)) return 'CAD';
+  if (/(?:^|\.)(cadSource|source)\.url$/.test(path)) return 'Source link';
+  if (/(?:^|\.)(src|sourceCitation)$/.test(path)) return sourceLabel(value, false);
+  if (/(?:^|\.)(by|author|savedBy|publishedBy|createdBy|reviewedBy)$/.test(path)) return authorLabel(value);
+  return value;
+}
+
 /** The field-level diff of one part of one record. */
 export function RecordDiffView(props: { diff: RecordDiff; names?: RecordNames }): JSX.Element {
   const { diff } = props;
-  const changes = useMemo(
-    () => (diff.before.known && diff.after.known ? fieldDiff(diff.before.value, diff.after.value) : []),
-    [diff],
-  );
+  const details = useIntegrationDetails();
+  const changes = useMemo(() => {
+    if (!diff.before.known || !diff.after.known) return [];
+    const fields = fieldDiff(diff.before.value, diff.after.value);
+    return details ? fields : fields.map((field) => ({
+      ...field,
+      before: displayValue(field.path, field.before),
+      after: displayValue(field.path, field.after),
+    }));
+  }, [diff, details]);
   let body: JSX.Element;
   if (diff.op === 'binary') body = <p className="m-0 text-xs text-faint">A file changed; there are no fields to compare.</p>;
   else if (!diff.before.known && diff.after.known) body = <p className="m-0 text-xs text-faint">Its earlier state was not recorded, so there is nothing to compare against.</p>;

@@ -1,4 +1,7 @@
 import { NONE, Select, fromNone, toNone } from '../ui/Select.tsx';
+import { useIntegrationDetails } from '../integration-details.ts';
+import { sourceLabel } from './source-label.ts';
+import { ImportedReference } from './fields.tsx';
 import { suggestDesignId } from '../persistence.ts';
 /**
  * The wire builder — Library › Wire stocks, a stock put together from parts
@@ -155,6 +158,7 @@ function VendorDocs(props: {
   onChange: (next: WireRecipe) => void;
 }): JSX.Element {
   const { recipe, documents } = props;
+  const details = useIntegrationDetails();
   const docs = recipe.vendorDocs ?? [];
   const [choices, setChoices] = useState<VendorDocument[] | undefined>(undefined);
   const [problem, setProblem] = useState<string | undefined>(undefined);
@@ -185,14 +189,14 @@ function VendorDocs(props: {
           <li key={doc.asset}>
             <IconFileText size={14} stroke={1.75} aria-hidden="true" />
             {documents === undefined ? (
-              <span title={doc.src}>{doc.label}</span>
+              <span title={sourceLabel(doc.src, details)}>{doc.label}</span>
             ) : (
-              <a href={documents.href(doc.asset)} target="_blank" rel="noopener noreferrer" title={doc.src}>
+              <a href={documents.href(doc.asset)} target="_blank" rel="noopener noreferrer" title={sourceLabel(doc.src, details)}>
                 {doc.label}
               </a>
             )}
-            <span className="cs-wb-doc-src" title={doc.src}>
-              {doc.src}
+            <span className="cs-wb-doc-src" title={sourceLabel(doc.src, details)}>
+              {sourceLabel(doc.src, details)}
             </span>
             <button
               type="button"
@@ -659,6 +663,7 @@ function readPreview(): 'section' | '3d' {
 
 export function WireBuilder(props: WireBuilderProps): JSX.Element {
   const { recipe, library, onChange } = props;
+  const reference = sourceLabel(recipe.src, useIntegrationDetails());
   const compiled = useMemo(() => compileRecipe(recipe, library), [recipe, library]);
   const [preview, setPreview] = useState<'section' | '3d'>(readPreview);
   const presets = useMemo(() => presetsFor(compiled.wire, props.practice ?? []), [compiled.wire, props.practice]);
@@ -766,7 +771,8 @@ export function WireBuilder(props: WireBuilderProps): JSX.Element {
                 onChange={(maker) => set('manufacturer', maker === '' ? undefined : maker)}
               />
 
-              <Text label="Reference" value={recipe.src} wide onChange={(value) => set('src', value)} title="The vendor sheet behind this stock; say INFERRED for anything assumed" />
+              {reference !== recipe.src ? <ImportedReference label="Reference" value={reference} onChange={value => set('src', value)} /> :
+              <Text label="Reference" value={recipe.src} wide onChange={(value) => set('src', value)} title="The vendor sheet behind this stock; say INFERRED for anything assumed" />}
             </div>
           </section>
 

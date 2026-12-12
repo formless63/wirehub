@@ -38,7 +38,8 @@ import {
   noteIndexReferencingTerminal,
   readSignalWords,
   terminalsOf,
-  trace,
+  tracer,
+  terminalKey,
   unwiredTerminals,
   electricalReport,
   validateDesign,
@@ -120,6 +121,8 @@ export interface Port {
   key: string;
   instance: string;
   terminal: string;
+  /** Flying leads use the same conductor id at two distinct ends. */
+  end?: 'a' | 'b';
   label?: string;
   /** the instance's authored role, when it has one */
   role?: string;
@@ -173,7 +176,7 @@ function instanceSides(design: CableDesign): Map<string, Side> {
  * jointed to it, so those become the ports rather than the document having no
  * probe points at all.
  */
-export function designPorts(design: CableDesign, db: Db, nets: Net[]): Port[] {
+export function designPorts(design: CableDesign, db: Db, nets: Net[], unresolved: Issue[] = []): Port[] {
   const sides = instanceSides(design);
   const netOf = new Map<string, string>();
   for (const net of nets) {
@@ -190,10 +193,11 @@ export function designPorts(design: CableDesign, db: Db, nets: Net[]): Port[] {
       key: resolved.key,
       instance: resolved.instance,
       terminal: resolved.terminal,
+      ...(resolved.end === undefined ? {} : { end: resolved.end }),
       ...(label === undefined ? {} : { label }),
       ...(role === undefined ? {} : { role }),
-      text: portText(design, db, resolved.instance, resolved.terminal, label),
-      side: sides.get(resolved.instance) ?? 'unassigned',
+      text: portText(design, db, resolved.instance, resolved.terminal, label) + (resolved.end === undefined ? '' : ` · end ${resolved.end.toUpperCase()}`),
+      side: resolved.end ?? sides.get(resolved.instance) ?? 'unassigned',
       signal: classifySignal(db, label, role),
       ...(netOf.has(resolved.key) ? { net: netOf.get(resolved.key) as string } : {}),
     };
@@ -238,6 +242,7 @@ export function designPorts(design: CableDesign, db: Db, nets: Net[]): Port[] {
     if (port.kind !== 'lead') continue;
     const resolved = resolveTerminal(design, db, port.ref);
     if (resolved.ok) push(resolved.terminal, 'flying lead');
+    else unresolved.push({ code: 'probe-unresolved', severity: 'error', where: terminalKey(port.ref), message: resolved.issues.map((issue) => issue.message).join(' ') });
   }
 
   ports.sort(byKeys<Port>((port) => port.key));
@@ -311,6 +316,8 @@ export interface OpenCheck {
   text: string;
   expected: string;
   rationale: string;
+  /** Destination contacts to keep clear at this cut end. */
+  contacts?: string[];
   /** 0-based index of the design note that authorises it, when one does */
   noteIndex?: number;
 }
@@ -457,7 +464,9 @@ export function deriveTestSpec(given: CableDesign, givenDb: Db, options: TestSpe
   const design = flat?.design ?? given;
   const db = flat?.db ?? givenDb;
   const nets = deriveNets(design, db);
-  const ports = designPorts(design, db, nets);
+  const unresolved: Issue[] = [];
+  const ports = designPorts(design, db, nets, unresolved);
+  const walk = tracer(design, db);
   const netById = new Map(nets.map((net) => [net.id, net]));
 
   /* --- net checks: one galvanic net, one row ----------------------- */
@@ -499,7 +508,11 @@ export function deriveTestSpec(given: CableDesign, givenDb: Db, options: TestSpe
   const portByKey = new Map(ports.map((port) => [port.key, port]));
   for (const from of ports) {
     if (from.net === undefined) continue;
-    const result = trace(design, db, { instance: from.instance, terminal: from.terminal });
+    const result = walk(from);
+    if (result.from.def === '') {
+      unresolved.push({ code: 'probe-unresolved', severity: 'error', where: from.key, message: result.issues.map((issue) => issue.message).join(' ') });
+      continue;
+    }
     for (const step of result.reached) {
       if (step.passages.length === 0) continue;
       const to = portByKey.get(step.terminal.key);
@@ -544,6 +557,14 @@ export function deriveTestSpec(given: CableDesign, givenDb: Db, options: TestSpe
     if (check.from.net === undefined || check.to.net === undefined) continue;
     linked.add([check.from.net, check.to.net].sort(compareStrings).join('|'));
   }
+  const boardTrace = deriveBoardTrace(design, db, ports);
+  for (const finding of boardTrace?.findings ?? []) {
+    if (finding.kind !== 'contradiction') continue;
+    unresolved.push({ code: finding.code, severity: 'error', where: finding.where, message: finding.message });
+    // Missing evidence of continuity is not evidence of isolation either.
+    const [a, b] = (finding.disputed ?? []).map((key) => nets.find((net) => net.terminals.some((term) => term.key === key))?.id);
+    if (a !== undefined && b !== undefined && a !== b) linked.add([a, b].sort(compareStrings).join('|'));
+  }
   const commoning = deriveCommoning(design, db, ports, nets, options);
   const isolationChecks = [...deriveIsolation(ports, netById, linked), ...commoning.shorts];
   isolationChecks.sort(
@@ -570,8 +591,6 @@ export function deriveTestSpec(given: CableDesign, givenDb: Db, options: TestSpe
         ? 'NOT LANDED — the design is missing this landing; query the designer.'
         : `Twist present, on ${row.pad === undefined ? row.landing : `pad ${row.pad}`}, nothing else on it.`,
   }));
-
-  const boardTrace = deriveBoardTrace(design, db, ports);
 
   const violations = isolationChecks.filter((check) => check.violated);
   const nonDcPaths = pathChecks.filter((check) => !check.dcContinuous).length;
@@ -601,7 +620,7 @@ export function deriveTestSpec(given: CableDesign, givenDb: Db, options: TestSpe
     },
     electrical: electricalReport(design, db),
     ...(boardTrace === undefined ? {} : { boardTrace }),
-    issues: flat === undefined ? validateDesign(design, db) : [...validateDesign(given, givenDb), ...flat.issues.filter((i) => i.severity === 'error')],
+    issues: [...validateDesign(given, givenDb), ...(flat?.issues ?? []).filter((i) => i.severity === 'error'), ...unresolved],
   };
 }
 
@@ -966,6 +985,7 @@ function deriveOpens(design: CableDesign, db: Db, nets: Net[]): OpenCheck[] {
 
   const out: OpenCheck[] = [];
 
+  const walk = tracer(design, db);
   for (const segment of design.instances.segments) {
     const byPath = new Map<string, ResolvedTerminal[]>();
     for (const terminal of unwired) {
@@ -983,6 +1003,17 @@ function deriveOpens(design: CableDesign, db: Db, nets: Net[]): OpenCheck[] {
           terminal: terminal.terminal,
           ...(terminal.end === undefined ? {} : { end: terminal.end }),
         });
+        const local = new Set<string>();
+        if (!bothOpen) {
+          for (const { a, b } of design.joints) {
+            if (a.instance === segment.id && a.end === terminal.end) local.add(b.instance);
+            if (b.instance === segment.id && b.end === terminal.end) local.add(a.instance);
+          }
+        }
+        const reached = new Set(walk(terminal).reached.map((end) => end.terminal.key));
+        const contacts = [...local].flatMap((id) => terminalsOf(design, db, id))
+          .filter((t) => (t.instanceKind === 'connector' || t.instanceKind === 'pcba') && !reached.has(t.key))
+          .map((t) => t.key).sort(compareStrings);
         out.push({
           id: `open/${terminal.key}`,
           kind: 'open',
@@ -993,12 +1024,15 @@ function deriveOpens(design: CableDesign, db: Db, nets: Net[]): OpenCheck[] {
             terminal: path,
             ...(terminal.end === undefined ? {} : { end: terminal.end }),
           }),
-          expected: 'Open circuit — no continuity to anything. Leave it that way.',
+          ...(contacts.length === 0 ? {} : { contacts }),
+          expected: bothOpen
+            ? 'Check both ends are insulated and clear of other conductors.'
+            : `Inspect cutback and insulation. Keep clear of ${contacts.length > 0 ? contacts.join(', ') : 'local contacts'}.`,
           rationale: bothOpen
             ? `Not terminated at either end: this design carries the conductor but does not use it.${
                 noteIndex === undefined ? '' : ` Design note ${noteIndex + 1} covers it.`
               }`
-            : `Terminated at the other end and deliberately open here — the house drain/shield policy, not a missed joint.${
+            : `Connected at the other end. Check isolation from the local contacts only.${
                 noteIndex === undefined
                   ? ' No design note names it; treat as a query for the designer.'
                   : ` Design note ${noteIndex + 1} covers it.`

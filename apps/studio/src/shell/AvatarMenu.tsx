@@ -7,15 +7,17 @@ import type { JSX } from 'react';
 
 import { LockNameAvatar } from '../locks/LockNameAvatar.tsx';
 import { initialsOf } from '../me.browser.ts';
+import { useDraftSignOut } from '../design-draft-review.tsx';
 import { useStudio } from '../studio-context.tsx';
 
 export function AvatarMenu({ onNavigate }: { onNavigate?: () => void }): JSX.Element {
   const { user, me, theme, themeChoice, toggleTheme, setThemeChoice } = useStudio();
   const navigate = useNavigate();
+  const signOut = useDraftSignOut();
   const who = me?.email === undefined ? user : `${user} <${me.email}>`;
   const session = me?.source === 'session';
   const items: MenuEntry[] = [
-    ...(session ? [{ label: 'My account', icon: <IconUser size={14} aria-hidden />, onSelect: () => { onNavigate?.(); void navigate({ to: '/sign-in' }); } }] : []),
+    { label: session ? 'My account' : 'My preferences', icon: <IconUser size={14} aria-hidden />, onSelect: () => { onNavigate?.(); void navigate({ to: '/sign-in' }); } },
     ...(session && me.instance?.accounts === true ? [{ label: 'API tokens', icon: <IconKey size={14} aria-hidden />, onSelect: () => { onNavigate?.(); void navigate({ to: '/account/tokens' }); } }] : []),
     { label: theme === 'dark' ? 'Light theme' : 'Dark theme', icon: theme === 'dark' ? <IconSun size={14} aria-hidden /> : <IconMoon size={14} aria-hidden />, onSelect: toggleTheme },
     ...(themeChoice === 'system' ? [] : [{ label: 'System theme', icon: <IconDeviceDesktop size={14} aria-hidden />, onSelect: () => setThemeChoice('system') }]),
@@ -25,11 +27,8 @@ export function AvatarMenu({ onNavigate }: { onNavigate?: () => void }): JSX.Ele
           {
             label: 'Sign out',
             icon: <IconLogout size={14} aria-hidden />,
-            onSelect: () => {
-              void fetch('/api/auth/sign-out', { method: 'POST', headers: { 'content-type': 'application/json' }, credentials: 'same-origin', body: '{}' }).finally(() => {
-                window.location.href = '/sign-in';
-              });
-            },
+            onSelect: signOut.request,
+            disabled: signOut.busy,
           },
         ]
       : []),
@@ -42,6 +41,7 @@ export function AvatarMenu({ onNavigate }: { onNavigate?: () => void }): JSX.Ele
   ) : null;
   return (
     <div className="cs-navigation-account" data-testid="avatar-menu">
+      {signOut.dialog}
       {me?.instance?.env === 'dev' ? <span className="text-2xs text-warn" title="A development instance">DEV</span> : null}
       {avatar === null ? (
         <>

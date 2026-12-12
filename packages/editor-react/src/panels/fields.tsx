@@ -15,6 +15,8 @@ import { Select, fromNone, toNone } from '../ui/Select.tsx';
 import { IconChevronDown, IconChevronUp, IconTrash } from '@tabler/icons-react';
 import type { JSX, ReactNode } from 'react';
 
+import { useIntegrationDetails } from '../integration-details.ts';
+import { sourceLabel } from './source-label.ts';
 import { classes } from '../context.ts';
 import { isNumberField } from '../library.ts';
 
@@ -114,6 +116,17 @@ export function Choice(props: ChoiceProps): JSX.Element {
   );
 }
 
+/** Keep a generated reference intact on unrelated form saves. A deliberate
+ * replacement starts a new citation instead of saving the presentation label. */
+export function ImportedReference({ label, value, onChange }: { label: string; value: string; onChange: (text: string) => void }): JSX.Element {
+  return (
+    <div className="cs-field is-wide">
+      <span>{label}</span>
+      <div>{value} <button type="button" onClick={() => onChange('')}>Replace reference</button></div>
+    </div>
+  );
+}
+
 /**
  * The field that asks for provenance, in the words the spec fixes. It is its
  * own component because it appears on every form and must ask the same
@@ -121,6 +134,8 @@ export function Choice(props: ChoiceProps): JSX.Element {
  * carries a citation for where its values came from.
  */
 export function SrcField(props: { value: string; onChange: (next: string) => void }): JSX.Element {
+  const visible = sourceLabel(props.value, useIntegrationDetails());
+  if (visible !== props.value) return <ImportedReference label="Reference" value={visible} onChange={props.onChange} />;
   return (
     <label
       className="cs-field is-wide"

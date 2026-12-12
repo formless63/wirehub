@@ -29,10 +29,12 @@ interface MovementRow {
   from_location: string | null; to_location: string | null; reason: string | null; reservation_id: string | null; other_lot: string | null; batch_id: string | null; note: string | null;
 }
 interface ReservationRow {
+  build_variant: NonNullable<Reservation['buildVariant']> | null;
   id: string; design_id: string; design_rev: number | null; build_qty: string; label: string | null; status: 'open' | 'closed'; allowance: Allowance; lines: ReservationLine[];
   created_at: Date; created_by: string; closed_at: Date | null; units_done: string; version: number;
 }
 interface BatchRow {
+  build_variant: NonNullable<Batch['buildVariant']> | null;
   id: string; item_kind: ItemKind; item_id: string; design_rev: number | null; reservation_id: string | null; variant: string | null; units: string; failed: string;
   batch_code: string | null; serials: string[]; measured: Measured; output_lot: string | null; note: string | null; at: Date; actor: string;
 }
@@ -78,6 +80,7 @@ const batchOf = (r: BatchRow): Batch => ({
   id: r.id,
   item: { kind: r.item_kind, id: r.item_id },
   ...opt('rev', r.design_rev),
+  ...opt('buildVariant', r.build_variant),
   ...opt('reservation', r.reservation_id),
   ...opt('variant', r.variant),
   units: Number(r.units),
@@ -94,6 +97,7 @@ const reservationOf = (r: ReservationRow): Reservation => ({
   id: r.id,
   design: r.design_id,
   ...opt('rev', r.design_rev),
+  ...opt('buildVariant', r.build_variant),
   buildQty: Number(r.build_qty),
   ...opt('label', r.label),
   status: r.status,
@@ -171,8 +175,8 @@ function pgTx(tx: Tx, orgId: string, actor: string): InvTx {
           unit_cost = EXCLUDED.unit_cost, currency = EXCLUDED.currency, note = EXCLUDED.note, on_hand = EXCLUDED.on_hand, reserved = EXCLUDED.reserved, version = EXCLUDED.version`.execute(tx);
     },
     putReservation: async (r) => {
-      await sql`INSERT INTO studio.inv_reservation (org_id, id, design_id, design_rev, build_qty, label, status, allowance, lines, created_at, created_by, closed_at, units_done, version)
-        VALUES (${orgId}::uuid, ${r.id}, ${r.design}, ${r.rev ?? null}, ${r.buildQty}, ${r.label ?? null}, ${r.status}, ${JSON.stringify(r.allowance)}::jsonb, ${JSON.stringify(r.lines)}::jsonb, ${r.createdAt}::timestamptz, ${r.createdBy}, ${r.closedAt ?? null}::timestamptz, ${r.unitsDone ?? 0}, ${r.version})
+      await sql`INSERT INTO studio.inv_reservation (org_id, id, design_id, design_rev, build_qty, label, status, allowance, lines, created_at, created_by, closed_at, units_done, version, build_variant)
+        VALUES (${orgId}::uuid, ${r.id}, ${r.design}, ${r.rev ?? null}, ${r.buildQty}, ${r.label ?? null}, ${r.status}, ${JSON.stringify(r.allowance)}::jsonb, ${JSON.stringify(r.lines)}::jsonb, ${r.createdAt}::timestamptz, ${r.createdBy}, ${r.closedAt ?? null}::timestamptz, ${r.unitsDone ?? 0}, ${r.version}, ${JSON.stringify(r.buildVariant) ?? null}::jsonb)
         ON CONFLICT (org_id, id) DO UPDATE SET status = EXCLUDED.status, lines = EXCLUDED.lines, label = EXCLUDED.label, closed_at = EXCLUDED.closed_at, units_done = EXCLUDED.units_done, version = EXCLUDED.version`.execute(tx);
     },
     append: async (m) => {
@@ -182,9 +186,9 @@ function pgTx(tx: Tx, orgId: string, actor: string): InvTx {
       return movementOf(row);
     },
     addBatch: async (b) => {
-      await sql`INSERT INTO studio.inv_batch (org_id, id, item_kind, item_id, design_rev, reservation_id, variant, units, failed, batch_code, serials, measured, output_lot, note, at, actor)
+      await sql`INSERT INTO studio.inv_batch (org_id, id, item_kind, item_id, design_rev, reservation_id, variant, units, failed, batch_code, serials, measured, output_lot, note, at, actor, build_variant)
         VALUES (${orgId}::uuid, ${b.id}, ${b.item.kind}, ${b.item.id}, ${b.rev ?? null}, ${b.reservation ?? null}, ${b.variant ?? null}, ${b.units}, ${b.failed}, ${b.batchCode ?? null},
-          ${b.serials}::text[], ${JSON.stringify(b.measured)}::jsonb, ${b.outputLot ?? null}, ${b.note ?? null}, ${b.at}::timestamptz, ${b.by})`.execute(tx);
+          ${b.serials}::text[], ${JSON.stringify(b.measured)}::jsonb, ${b.outputLot ?? null}, ${b.note ?? null}, ${b.at}::timestamptz, ${b.by}, ${JSON.stringify(b.buildVariant) ?? null}::jsonb)`.execute(tx);
       // the primary key keeps a serial unique per item, even against a batch committing at the same moment
       if (b.serials.length > 0) {
         await sql`INSERT INTO studio.inv_unit_serial (org_id, item_kind, item_id, serial, batch_id, n)

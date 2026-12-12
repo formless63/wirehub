@@ -45,7 +45,7 @@ const CHANGE_TEXT: Record<NonNullable<VersionInputStatus['changed']>[number], st
 };
 
 
-export function useVersionInputs(id: string, rev: number): VersionInputs | undefined {
+export function useVersionInputs(id: string, rev: number) {
   const query = useQuery({
     queryKey: versionInputsKey(id, rev),
     queryFn: async () => {
@@ -56,7 +56,7 @@ export function useVersionInputs(id: string, rev: number): VersionInputs | undef
     retry: false,
     staleTime: 15_000,
   });
-  return query.data;
+  return query;
 }
 
 function InputRow(props: { input: VersionInputStatus; design: string; rev: number }): JSX.Element {
@@ -111,7 +111,21 @@ function InputRow(props: { input: VersionInputStatus; design: string; rev: numbe
   );
 }
 
-export function InputsPanel(props: { open: boolean; onClose: () => void; design: string; rev: number; inputs: VersionInputs | undefined }): JSX.Element {
+export function ShopSheets({ design, rev }: { design: string; rev: number }): JSX.Element {
+  const base = '/api/designs/' + encodeURIComponent(design);
+  const sheets = [
+    ['Build sheet', '/documents/build-sheet?format=html'],
+    ['Cut list', '/exports/cut-list.csv'],
+    ['Test plan', '/documents/test-spec?format=html'],
+    ['Labels', '/documents/labels?format=svg'],
+  ] as const;
+  return <nav aria-label="Shop documents" className="flex flex-wrap gap-x-3 gap-y-1 text-xs">
+    <span className="text-faint">Regenerated sheets</span>
+    {sheets.map(([label, path]) => <a key={label} className="text-accent underline" href={base + path + (path.includes('?') ? '&' : '?') + 'rev=' + rev} target="_blank" rel="noreferrer">{label}</a>)}
+  </nav>;
+}
+
+export function InputsPanel(props: { open: boolean; onClose: () => void; design: string; rev: number; inputs: VersionInputs | undefined; error: boolean; retry: () => void; review: string[] }): JSX.Element {
   const data = props.inputs;
   const revName = useRevName(props.design);
   const stale = data?.inputs.filter((i) => i.state !== 'same') ?? [];
@@ -119,15 +133,21 @@ export function InputsPanel(props: { open: boolean; onClose: () => void; design:
   const errorCount = data?.findings.filter((f) => f.severity === 'error').length ?? 0;
   return (
     <Drawer open={props.open} title={`${revName(props.rev)} inputs`} onClose={props.onClose} width={420} testId="version-inputs">
-      {data === undefined ? (
+      {props.error ? (
+        <button type="button" onClick={props.retry} className="text-xs text-accent">Checks unavailable · Retry</button>
+      ) : data === undefined ? (
         <p className="m-0 text-xs text-faint">Loading…</p>
       ) : (
         <div className="flex flex-col gap-3">
+          <ShopSheets design={props.design} rev={props.rev} />
+          {props.review.length === 0 ? null : (
+            <section className="text-xs" data-testid="release-review">
+              <h3 className="m-0 mb-1 text-xs font-semibold">Release checks</h3>
+              {props.review.map(line => <div key={line}>{line}</div>)}
+            </section>
+          )}
           <p className="m-0 text-2xs text-dim">
-            {data.source === 'derived'
-              ? `Derived from what Rev ${data.rev} froze (saved before inputs were captured; covers unknown).`
-              : `Captured automatically ${shortTime(data.capturedAt)} when this version was ${data.source === 'version-edit' ? 'last edited' : 'saved'}. Capturing is not approval.`}
-            {' '}The revision draws its own saved copies.
+            {data.source === 'derived' ? 'Reconstructed inputs · Covers unknown' : `Captured ${shortTime(data.capturedAt)}`}
           </p>
           {data.findings.length === 0 ? null : (
             <div className="text-xs" data-testid="version-findings">
@@ -137,7 +157,7 @@ export function InputsPanel(props: { open: boolean; onClose: () => void; design:
           )}
           <section>
             <h3 className="m-0 mb-1 text-xs font-semibold">Changed since this version {stale.length === 0 ? null : <Badge tone="warn">{stale.length}</Badge>}</h3>
-            {stale.length === 0 ? <p className="m-0 text-xs text-faint">Nothing it used has changed.</p> : <ul className="m-0 list-none p-0" data-testid="version-stale">{stale.map((i) => <InputRow key={`${i.kind}/${i.id}`} input={i} design={props.design} rev={props.rev} />)}</ul>}
+            {stale.length === 0 ? <p className="m-0 text-xs text-faint">{data.source === 'derived' ? 'No changes found in known inputs' : 'No changes found in captured inputs'}</p> : <ul className="m-0 list-none p-0" data-testid="version-stale">{stale.map((i) => <InputRow key={`${i.kind}/${i.id}`} input={i} design={props.design} rev={props.rev} />)}</ul>}
           </section>
           <section>
             <h3 className="m-0 mb-1 text-xs font-semibold">Unchanged ({same.length})</h3>

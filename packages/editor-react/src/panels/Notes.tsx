@@ -15,6 +15,8 @@ import { useEffect, useState, type JSX } from 'react';
 import { DESIGN_KIND_LABELS, DESIGN_KINDS, LIFECYCLE_LABELS, designKind, humanizeNote, lifecycleOf, withLifecycle, type DesignKind, type Sourcing } from '@wirehub/model';
 
 import { classes, useEditorApi } from '../context.ts';
+import { useIntegrationDetails } from '../integration-details.ts';
+import { editedNote, sourceLabel } from './source-label.ts';
 import { SourcingFields, withSourcing } from './SourcingFields.tsx';
 import { ProcessesFields } from './ProcessesFields.tsx';
 import { Choice } from './fields.tsx';
@@ -28,6 +30,7 @@ export function floatingEndNote(where: string): string {
 
 export function NotesPanel({ state }: { state: EditorState }): JSX.Element {
   const { dispatch, owner } = useEditorApi();
+  const details = useIntegrationDetails();
   const notes = state.design.notes ?? [];
   // drafts, so typing does not commit (and validate) per keystroke
   const [drafts, setDrafts] = useState<string[]>(notes);
@@ -79,7 +82,7 @@ export function NotesPanel({ state }: { state: EditorState }): JSX.Element {
               <textarea
                 className="cs-input cs-note-input"
                 rows={Math.min(6, Math.max(1, Math.ceil(draft.length / 44)))}
-                value={editing === index ? draft : humanizeNote(state.design, state.db, draft)}
+                value={sourceLabel(editing === index ? draft : humanizeNote(state.design, state.db, draft), details, 'note')}
                 aria-label={`design note ${index + 1}`}
                 onFocus={() => setEditing(index)}
                 onChange={(event) => {
@@ -88,7 +91,8 @@ export function NotesPanel({ state }: { state: EditorState }): JSX.Element {
                 }}
                 onBlur={() => {
                   setEditing(undefined);
-                  if (draft !== notes[index]) commit(drafts);
+                  const value = editedNote(notes[index] ?? '', draft, details);
+                  if (value !== notes[index]) commit(notes.map((note, i) => i === index ? value : note));
                 }}
                 onKeyDown={(event) => {
                   if (event.key === 'Escape') {

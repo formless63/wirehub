@@ -11,7 +11,7 @@
  */
 
 import { useNavigate } from '@tanstack/react-router';
-import { useQueries } from '@tanstack/react-query';
+import { useQuery } from '@tanstack/react-query';
 import {
   IconArrowsDiff,
   IconEye,
@@ -22,7 +22,8 @@ import {
   IconRestore,
   IconX,
 } from '@tabler/icons-react';
-import { diffLines, diffVersions, freezeDefinitions, type VersionContent, type VersionHistoryEntry } from '@wirehub/model';
+import { resolveTestParameters } from '@wirehub/docs';
+import { freezeDefinitions, type VersionHistoryEntry } from '@wirehub/model';
 import { Select, Tab, TabList, Tabs } from '@wirehub/editor-react';
 import { Dialog } from 'radix-ui';
 import { useMemo, useState, type JSX } from 'react';
@@ -32,16 +33,18 @@ import { cableRoute, type CableSearch } from '../router.tsx';
 import { useStudio } from '../studio-context.tsx';
 import {
   branchVersion,
-  getVersion,
   restoreDraft,
   saveVersion,
   shortTime,
-  versionKey,
   type VersionListing,
 } from '../versions.browser.ts';
-import { DiffList, HistoryList, PLAIN_BUTTON, PRIMARY_BUTTON, RowButton, TEXT_INPUT, useVersionFile, useVersionListing } from './shared.tsx';
+import { HistoryList, PLAIN_BUTTON, PRIMARY_BUTTON, RowButton, TEXT_INPUT, useVersionFile, useVersionListing } from './shared.tsx';
 import { RecordHistory } from '../history/HistoryPanel.tsx';
 import { RecordChanges } from '../changes/RecordChanges.tsx';
+import { ComparisonDetails } from './ComparisonDetails.tsx';
+import type { ComparisonSide } from './manufacturing.ts';
+import { fetchEngineering } from '../settings.browser.ts';
+import { workbenchDrawings } from '../persistence.browser.ts';
 import { designRecord } from '../locks/records.ts';
 
 export type VersionsSection = 'versions' | 'changes';
@@ -53,44 +56,47 @@ function sideLabel(side: Side, listing?: VersionListing): string {
   return side === 'working' ? 'Working' : (listing?.revisions.find((r) => r.rev === side)?.label ?? `Rev ${side}`);
 }
 
-/** Diff two sides; the working side is the editor's current design against the live library. */
-function useSideContent(id: string, sides: Side[]): Map<Side, VersionContent | undefined> {
-  const studio = useStudio();
-  const revs = sides.filter((side): side is number => side !== 'working');
-  const files = useQueries({
-    queries: revs.map((rev) => ({
-      queryKey: versionKey(id, rev),
-      queryFn: async () => {
-        const out = await getVersion(id, rev);
-        if (!out.ok) throw new Error(out.message);
-        return out.value;
-      },
-      staleTime: 30_000,
-    })),
-  });
-  const working = studio.cableId === id ? studio.design : undefined;
-  return useMemo(() => {
-    const out = new Map<Side, VersionContent | undefined>();
-    revs.forEach((rev, index) => {
-      const file = files[index]?.data;
-      out.set(rev, file === undefined ? undefined : { design: file.design, definitions: file.definitions });
-    });
-    if (sides.includes('working')) {
-      out.set('working', working === undefined ? undefined : { design: working, definitions: freezeDefinitions(working, studio.db) });
-    }
-    return out;
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- keyed on the loaded data
-  }, [files.map((f) => f.dataUpdatedAt).join(','), working, studio.db, sides.join(',')]);
-}
-
 function Compare(props: { id: string; listing: VersionListing; from: Side; to: Side; onFrom: (s: Side) => void; onTo: (s: Side) => void }): JSX.Element {
-  const content = useSideContent(props.id, [props.from, props.to]);
-  const before = content.get(props.from);
-  const after = content.get(props.to);
-  const lines = useMemo(
-    () => (before === undefined || after === undefined ? undefined : diffLines(diffVersions(before, after))),
-    [before, after],
-  );
+  const studio = useStudio();
+  const left = useVersionFile(props.id, props.from === 'working' ? undefined : props.from);
+  const right = useVersionFile(props.id, props.to === 'working' ? undefined : props.to);
+  const useWorking = props.from === 'working' || props.to === 'working';
+  const sidecar = useQuery({
+    queryKey: ['studio', 'compare-drawing', props.id],
+    // A separate reader must not advance the ETag of a drawing form with unsaved edits.
+    queryFn: async () => {
+      const out = await workbenchDrawings().load(props.id);
+      if (!out.ok) {
+        // Only 501 establishes there cannot be drawing overrides. Network errors do not.
+        if (out.status === 501) {
+          const settings = await fetchEngineering();
+          if (settings.ok && settings.value.env?.testDefaults !== undefined) {
+            const defaults = { ...settings.value.testDefaults, ...settings.value.env.testDefaults };
+            return { testCriteria: resolveTestParameters(undefined, defaults) };
+          }
+        }
+        throw new Error(out.message);
+      }
+      const { meta, photo, testDefaults } = out.value;
+      let photoAsset: string | undefined;
+      if (photo && globalThis.crypto?.subtle) {
+        const bytes = Uint8Array.from(atob(photo.slice(photo.indexOf(',') + 1)), c => c.charCodeAt(0));
+        const hash = new Uint8Array(await crypto.subtle.digest('SHA-256', bytes));
+        photoAsset = Array.from(hash, byte => byte.toString(16).padStart(2, '0')).join('');
+      }
+      return { drawing: { meta: { ...meta }, photo, photoAsset }, testCriteria: resolveTestParameters(meta.test, testDefaults) };
+    },
+    enabled: useWorking,
+    retry: false,
+    gcTime: 0,
+  });
+  const working = useMemo<ComparisonSide | undefined>(() => {
+    if (!useWorking || studio.cableId !== props.id || !studio.design || !studio.dbReady) return undefined;
+    return { design: studio.design, definitions: freezeDefinitions(studio.design, studio.db), ...(sidecar.isError ? {} : sidecar.data) };
+  }, [useWorking, studio.cableId, props.id, studio.design, studio.dbReady, studio.db, sidecar.data, sidecar.isError]);
+  const before = props.from === 'working' ? working : left.file;
+  const after = props.to === 'working' ? working : right.file;
+  const error = left.error ?? right.error;
   const options: Side[] = [...props.listing.revisions.map((r) => r.rev).reverse(), 'working'];
   const select = (value: Side, on: (s: Side) => void, label: string): JSX.Element => (
     <Select
@@ -108,16 +114,19 @@ function Compare(props: { id: string; listing: VersionListing; from: Side; to: S
         <span className="font-normal normal-case text-faint">with</span>
         {select(props.to, props.onTo, 'Compare with')}
       </div>
-      {lines === undefined ? (
+      {error ? <p role="alert" className="m-0 text-xs text-err">{error}</p> : !before || !after || (useWorking && sidecar.isPending) ? (
         <p className="m-0 text-xs text-faint">loading…</p>
       ) : (
-        <DiffList lines={lines} empty={`${sideLabel(props.from, props.listing)} and ${sideLabel(props.to, props.listing)} are the same.`} />
+        <div className="space-y-1 text-xs">
+          {useWorking ? <div className="text-2xs text-faint">Current edits{sidecar.data?.drawing ? ' · Saved drawing details' : ''}</div> : null}
+          <ComparisonDetails before={before} after={after} />
+        </div>
       )}
     </section>
   );
 }
 
-export function VersionsPanel(props: { id: string; open: boolean; onOpenChange: (open: boolean) => void; section?: VersionsSection }): JSX.Element {
+export function VersionsPanel(props: { id: string; open: boolean; onOpenChange: (open: boolean) => void; section?: VersionsSection; viewedRev?: number }): JSX.Element {
   const { id } = props;
   const studio = useStudio();
   const navigate = useNavigate();
@@ -131,6 +140,7 @@ export function VersionsPanel(props: { id: string; open: boolean; onOpenChange: 
   const dirty = studio.dirtyIds.includes(id);
   const working = listing?.working;
   const latest = listing?.revisions[listing.revisions.length - 1];
+  const defaultFrom = props.viewedRev ?? working?.basedOnRev ?? latest?.rev ?? 'working';
 
   const historyFile = useSideHistory(id, historyOf);
 
@@ -244,7 +254,7 @@ export function VersionsPanel(props: { id: string; open: boolean; onOpenChange: 
                     </span>
                   )}
                   <span className="grow" />
-                  {working.inputsChanged !== undefined ? (
+                  {dirty ? <span className="text-xs text-warn">Unsaved edits</span> : working.inputsChanged !== undefined ? (
                     <span
                       className="rounded-sm border border-warn px-1 font-mono text-2xs leading-[14px] tracking-wide text-warn uppercase"
                       title={`Changed since ${named(working.basedOnRev)}: ${working.inputsChanged.join(', ')}`}
@@ -296,10 +306,10 @@ export function VersionsPanel(props: { id: string; open: boolean; onOpenChange: 
               <Compare
                 id={id}
                 listing={listing}
-                from={compare?.from ?? latest?.rev ?? 'working'}
+                from={compare?.from ?? defaultFrom}
                 to={compare?.to ?? 'working'}
                 onFrom={(from) => setCompare({ from, to: compare?.to ?? 'working' })}
-                onTo={(to) => setCompare({ from: compare?.from ?? latest?.rev ?? 'working', to })}
+                onTo={(to) => setCompare({ from: compare?.from ?? defaultFrom, to })}
               />
             )}
 
