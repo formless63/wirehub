@@ -4,8 +4,10 @@ packages:
   - modules/*
   - site
 
-# security floors for transitive dependencies (Dependabot): jsdom's undici, the router's seroval
+# Security updates for transitive dependencies (Dependabot)
 overrides:
+  cross-spawn: 7.1.1
+  fast-xml-parser: 5.12.1
   undici: ^8.12.3
   seroval: ~1.6.12
   seroval-plugins: ~1.6.12
