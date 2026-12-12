@@ -128,7 +128,7 @@ function serve(): void {
     },
     remove: (id) => void files.delete(id),
   };
-  const deps: WorkbenchDeps = { designs: store, loadDb: () => db };
+  const deps: WorkbenchDeps = { designs: store, loadDb: () => db, draftScope: () => 'test-catalog' };
 
   globalThis.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     if (offline) throw new TypeError('Failed to fetch');
@@ -207,10 +207,10 @@ async function readyOnList(): Promise<ReturnType<typeof createStudioRouter>> {
   return testRouter;
 }
 
-async function readyOnCable(id: string): Promise<ReturnType<typeof createStudioRouter>> {
+async function readyOnCable(id: string, timeout?: number): Promise<ReturnType<typeof createStudioRouter>> {
   const testRouter = buildRouter(`/cables/${id}`);
   render(<App router={testRouter} queryClient={testQueryClient()} />);
-  await waitFor(() => expect(openId()).toBe(id));
+  await waitFor(() => expect(openId()).toBe(id), timeout === undefined ? {} : { timeout });
   return testRouter;
 }
 
@@ -550,7 +550,12 @@ describe('the stale-write guard', () => {
     expect(outcome.ok).toBe(false);
 
     await screen.findByText('Changed on disk');
-    await screen.findByText(/reload to see the new version/);
+    const conflict = await screen.findByTestId('draft-review');
+    expect(conflict.textContent).toContain('saved by someone else → my in-progress edit');
+    const writes = () => vi.mocked(globalThis.fetch).mock.calls.filter(([, init]) => init?.method === 'PUT').length;
+    const before = writes();
+    expect((await persistence.save(draftBeforeSave)).ok).toBe(false);
+    expect(writes()).toBe(before);
 
     // nothing was written over the other save
     expect((JSON.parse(files.get(first) as string) as CableDesign).label).toBe('saved by someone else');
@@ -566,4 +571,92 @@ describe('the stale-write guard', () => {
     await waitFor(() => expect(cableLinks().length).toBe(2));
     await waitFor(() => expect(screen.getByText('saved by someone else')).toBeDefined());
   });
+});
+
+it('keeps later edits on their own cables when B saves before A finishes', async () => {
+  const [a, b] = IDS as [string, string];
+  const router = await readyOnCable(a);
+  const visit = async (id: string) => {
+    await router.navigate({ to: '/cables/$id', params: { id } });
+    await waitFor(() => expect(openId()).toBe(id));
+  };
+  const start = (id: string) => {
+    const saved = { ...editorProp<CableDesign>('design'), label: `sent ${id}` };
+    const edit = editorProp<(design: CableDesign) => void>('onDesignChange');
+    const complete = editorProp<(change: unknown) => void>('onCatalogChange');
+    edit(saved);
+    const response = editorProp<PersistenceAdapter>('persistence').save(saved);
+    edit({ ...saved, label: `later ${id}` });
+    return async () => {
+      const outcome = await response;
+      expect(outcome.ok).toBe(true);
+      if (outcome.ok) complete({ kind: 'saved', design: outcome.value });
+    };
+  };
+  const finishA = start(a);
+  await visit(b);
+  await start(b)();
+  await finishA();
+  backToCables();
+  await waitFor(() => expect(cableLinks().length).toBe(2));
+  for (const link of cableLinks()) expect(link.closest('tr')?.querySelector('[title="Unsaved changes"]')).toBeTruthy();
+  for (const id of [a, b]) {
+    await visit(id);
+    expect(editorProp<CableDesign>('design')).toMatchObject({ id, label: `later ${id}` });
+  }
+}, 15_000);
+
+describe('local draft recovery', () => {
+  it('keeps the standard identity response unchanged unless Studio requests a recovery scope', async () => {
+    const identity = await (await fetch('/api/me')).json();
+    expect(identity).not.toHaveProperty('draftScope');
+    expect(await (await fetch('/api/me?draftScope=0')).json()).toEqual(identity);
+    expect(await (await fetch('/api/me?draftScope=1')).json()).toEqual({ ...identity, draftScope: 'test-catalog' });
+  });
+
+  const id = IDS[0]!;
+  const pending = () => Object.keys(localStorage).some((key) => key.startsWith('wirehub/design-drafts/'));
+  const reopen = () => {
+    cleanup();
+    render(<App router={buildRouter(`/cables/${id}`)} queryClient={testQueryClient()} />);
+    return screen.findByTestId('draft-review', {}, { timeout: 12_000 });
+  };
+  const edit = async () => {
+    await readyOnCable(id, 12_000);
+    const draft = structuredClone(editorProp<CableDesign>('design'));
+    draft.label = 'Unfinished change';
+    draft.instances.segments[0]!.lengthMm = 375;
+    editorProp<(design: CableDesign) => void>('onDesignChange')(draft);
+    expect(pending()).toBe(true);
+    return draft;
+  };
+
+  it('compares after reload, preserves the server until explicit Save and removes the saved draft', async () => {
+    const draft = await edit();
+    files.set(id, formatDesignJson({ ...loadDesign(id), label: 'Concurrent edit' }));
+    const review = await reopen();
+    expect(review.textContent).toContain('Concurrent edit → Unfinished change');
+    expect(review.textContent).toContain('→ 375 mm');
+    expect(review.textContent).not.toContain('lengthMm');
+    fireEvent.click(within(review).getByRole('button', { name: 'Use mine as draft' }));
+    await waitFor(() => expect(screen.getByTestId('open-label').textContent).toBe(draft.label), { timeout: 8_000 });
+    expect(files.get(id)).toContain('Concurrent edit');
+    expect(pending()).toBe(true);
+    const result = await editorProp<PersistenceAdapter>('persistence').save(draft);
+    expect(result.ok).toBe(true);
+    if (result.ok) editorProp<(change: unknown) => void>('onCatalogChange')({ kind: 'saved', design: result.value });
+    expect(pending()).toBe(false);
+    expect(files.get(id)).toContain(draft.label);
+  }, 30_000);
+
+  it('offers an unchanged-base draft for recovery and discards it only on confirmation', async () => {
+    await edit();
+    const review = await reopen();
+    expect(within(review).getByRole('button', { name: 'Restore draft' })).toBeTruthy();
+    fireEvent.click(within(review).getByRole('button', { name: 'Discard draft' }));
+    expect(pending()).toBe(true);
+    fireEvent.click(await screen.findByTestId('confirm-dialog-ok'));
+    await waitFor(() => expect(screen.getByTestId('open-label').textContent).toBe(loadDesign(id).label), { timeout: 8_000 });
+    expect(pending()).toBe(false);
+  }, 30_000);
 });

@@ -165,6 +165,12 @@ export interface VersionInputStatus extends EffectiveInput {
 }
 
 export interface VersionInputs {
+  review?: {
+    versionTag: string;
+    changeOrder: boolean;
+    issues: Issue[];
+    manufacturing?: { cuts: string[]; meter: string[]; unavailable: string[] };
+  };
   rev: number;
   capturedAt: string;
   source: 'version-save' | 'version-edit' | 'job' | 'derived';
@@ -188,7 +194,7 @@ export const getVersionInputs = (id: string, rev: number): Promise<Outcome<Versi
 export function approvalsOf(listing: VersionListing | undefined): {
   approvals?: (rev: number) => { approval?: NonNullable<VersionSummary['approval']> };
   labels: (rev: number) => string | undefined;
-  released: (rev: number) => { by: string; at: string } | undefined;
+  released: (rev: number) => { by: string; at: string; changeOrder?: string; hardware?: true } | undefined;
   legacyRev: (rev: number) => boolean;
   legacyMould: (rev: number) => boolean;
   legacyAssembly: (rev: number) => boolean;
@@ -199,8 +205,7 @@ export function approvalsOf(listing: VersionListing | undefined): {
   const shared = {
     labels: (rev: number) => of(rev)?.label?.replace(/^Rev\s+/, ''),
     released: (rev: number) => {
-      const r = of(rev)?.release;
-      return r === undefined ? undefined : { by: r.by, at: r.at };
+      return of(rev)?.release;
     },
     // released before REV printed the drawing's own revision (`releaseMeta` on the server)
     legacyRev: (rev: number) => of(rev)?.released === true && of(rev)?.release?.revCell !== 'drawing',

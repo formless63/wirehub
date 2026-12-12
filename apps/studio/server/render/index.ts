@@ -438,7 +438,7 @@ export interface ApprovalFacts {
  * one, the design's label (short: `Rev 3` → `3`; the working copy a dash) — `revisionCell`. A
  * revision released before that rule (`legacyRev`) prints its design label in REV, as released.
  */
-export function releaseMeta(meta: DrawingMeta, target: 'working' | number | undefined, approval?: ApprovalFacts, facts?: { label?: { short: string }; release?: { by: string; at: string }; legacyRev?: boolean }): DrawingMeta {
+export function releaseMeta(meta: DrawingMeta, target: 'working' | number | undefined, approval?: ApprovalFacts, facts?: { label?: { short: string }; release?: { by: string; at: string; changeOrder?: string }; legacyRev?: boolean }): DrawingMeta {
   if (target === undefined) return meta;
   const { revision: _revision, ...rest } = meta.sheet ?? {};
   // one rule with the in-app preview (`printedState`, @wirehub/docs)

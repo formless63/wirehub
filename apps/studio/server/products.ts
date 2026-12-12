@@ -198,7 +198,7 @@ async function productPage(deps: WorkbenchDeps, id: string): Promise<ApiResponse
     body: {
       product,
       rows,
-      issues: productIssues(all, { designs: ctx.designs, scheme, released: ctx.released, assemblies: assembliesOf(ctx.db) }).filter((i) => i.where?.startsWith(`products/${id}`)),
+      issues: productIssues(all, { designs: ctx.designs, scheme, released: ctx.released, assemblies: assembliesOf(ctx.db) }).filter((i) => i.where === `products/${id}` || i.where?.startsWith(`products/${id}/`)),
     },
   };
 }

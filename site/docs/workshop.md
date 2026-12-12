@@ -119,7 +119,7 @@ Produce the sheets the bench follows, and the set you hand a contract maker.
 - The first request after an upgrade may re-render a revision's documents (new hashes where the bytes differ). A package already sent out is not changed.
 - A re-run of a tool run (below) uses the recorded inputs and the exact tool image; if the image is gone from the worker, the re-run fails and says so.
 
-**Document hashes for software.** `GET /api/v1/designs/<id>/versions/<rev>/documents` lists every document of a locked revision with its URL, size, SHA-256 and a `packageHash`. See [Pair a business system](../integrations-and-agents/#pair-a-business-system).
+**Document hashes for software.** `GET /api/v1/designs/<id>/versions/<rev>/documents` lists every document of a locked revision with its URL, size, SHA-256 and a `packageHash`. See [Pair a business system](../integrations/#pair-a-business-system).
 
 **Related.** [Create, save and release a design](../revisions-and-releases/#create-save-and-release-a-design), [Native tools and jobs](#native-tools-and-jobs).
 

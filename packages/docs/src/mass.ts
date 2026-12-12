@@ -25,7 +25,7 @@ import {
   findWire,
   flattenSubassemblies,
   hasSubassemblies,
-  passThroughRuns,
+  continuousRuns,
   placedDesign,
   roundMass,
   subassembliesOf,
@@ -139,20 +139,15 @@ function wireLine(ctx: Context, line: BomLine): LineMass {
   if (line.totalMm !== undefined) knownMm = line.totalMm;
   else {
     const segments = new Map(ctx.design.instances.segments.map((s) => [s.id, s]));
-    const runs = passThroughRuns(ctx.design, ctx.db);
-    const runIds = new Set(runs.map((r) => r.segment));
+    const runs = continuousRuns(ctx.design, ctx.db);
     const unlengthed: string[] = [];
     for (const id of line.provenance) {
       const segment = segments.get(id);
-      if (segment === undefined || runIds.has(id)) continue;
-      const own = runs.filter((r) => r.trunk === id);
-      unlengthed.push(...own.filter((r) => r.lengthMm === undefined).map((r) => r.segment));
-      if (segment.lengthMm === undefined) {
-        unlengthed.push(id);
-        continue;
-      }
-      const longest = Math.max(0, ...own.map((r) => r.lengthMm ?? 0));
-      knownMm = (knownMm ?? 0) + segment.lengthMm + longest;
+      const run = runs.get(id);
+      if (segment === undefined || run === undefined) continue;
+      unlengthed.push(...run.missing);
+      if (segment.lengthMm === undefined) unlengthed.push(id);
+      if (segment.lengthMm !== undefined || run.knownMm > 0) knownMm = (knownMm ?? 0) + (segment.lengthMm ?? 0) + run.knownMm;
     }
     gaps.push(missing('no-length', record, unlengthed.length === 0 ? line.provenance : unlengthed));
   }

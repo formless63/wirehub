@@ -1,0 +1,73 @@
+{
+  "schema": "wirehub.cad-publish/1",
+  "guarded": true,
+  "source": {
+    "system": "synthetic-cad",
+    "project": "fixture",
+    "revision": "snapshot-z",
+    "revisionLabel": "A",
+    "sequence": 7
+  },
+  "items": [
+    {
+      "key": "outer",
+      "variant": "round",
+      "kind": "mould",
+      "label": "Synthetic outer",
+      "mould": {
+        "body": "outer"
+      },
+      "files": [
+        {
+          "role": "drawing",
+          "name": "outer.pdf",
+          "bytes": 35,
+          "sha256": "2bcd87dc871dd0d393fae89611a1b048b0a5dde55b1e809a84e5cb47a216522d",
+          "data": "JVBERi0xLjQKJSBzeW50aGV0aWMgZHJhd2luZwolJUVPRgo="
+        }
+      ]
+    },
+    {
+      "key": "case",
+      "variant": "round",
+      "kind": "shell",
+      "label": "Synthetic case",
+      "files": [
+        {
+          "role": "stl",
+          "name": "shell.stl",
+          "bytes": 115,
+          "sha256": "1fd50bd7403e3dcc17960084b6eed8cd080be077bf5d44b42cb8c239b7e4310d",
+          "data": "c29saWQgc2hlbGwKZmFjZXQgbm9ybWFsIDAgMCAxCm91dGVyIGxvb3AKdmVydGV4IDAgMCAwCnZlcnRleCAxMCAwIDAKdmVydGV4IDAgMTAgMAplbmRsb29wCmVuZGZhY2V0CmVuZHNvbGlkIHNoZWxsCg=="
+        }
+      ],
+      "profile": {
+        "label": "Synthetic shell",
+        "units": "mm",
+        "view": "top",
+        "views": {
+          "top": {
+            "box": [
+              0,
+              0,
+              10,
+              10
+            ],
+            "exit": [
+              0,
+              5
+            ],
+            "edges": "M0 0L10 0L0 10Z",
+            "fills": [
+              {
+                "d": "M0 0L10 0L0 10Z",
+                "role": "overmold"
+              }
+            ]
+          }
+        }
+      },
+      "profileModelSha256": "1fd50bd7403e3dcc17960084b6eed8cd080be077bf5d44b42cb8c239b7e4310d"
+    }
+  ]
+}

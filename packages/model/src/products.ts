@@ -198,30 +198,36 @@ export function productIssues(products: readonly ProductFamily[], ctx: ProductCh
       if (typeof v.id !== 'string' || !KEBAB.test(v.id)) issue('product-bad-id', `variant '${String(v.id)}' is not a kebab-case id`, vat);
       if (variantIds.has(v.id)) issue('product-variant-duplicate', `${p.id} has two variants '${v.id}'`, vat);
       variantIds.add(v.id);
-      if (typeof v.assembly === 'string' && v.assembly !== '') {
-        if (typeof v.design === 'string' && v.design !== '') issue('product-variant-design', `variant '${v.id}' names both a design and an assembly`, vat);
-        else if (ctx.assemblies !== undefined && !ctx.assemblies.has(v.assembly)) issue('product-variant-design', `variant '${v.id}' names assembly '${v.assembly}', which does not exist`, vat);
+      const assembly = typeof v.assembly === 'string' && v.assembly !== '' ? v.assembly : undefined;
+      const hasDesign = typeof v.design === 'string' && v.design !== '';
+      if (assembly !== undefined && hasDesign) {
+        issue('product-variant-design', `variant '${v.id}' names both a design and an assembly`, vat);
         continue;
       }
-      if (typeof v.design !== 'string' || v.design === '') {
+      if (assembly === undefined && !hasDesign) {
         issue('product-variant-design', `variant '${v.id}' names no design or assembly`, vat);
         continue;
       }
-      const design = designs?.get(v.design);
-      if (designs !== undefined && design === undefined) issue('product-variant-design', `variant '${v.id}' names design '${v.design}', which does not exist`, vat);
+      const design = assembly === undefined ? designs?.get(v.design) : undefined;
+      if (assembly !== undefined) {
+        if (ctx.assemblies && !ctx.assemblies.has(assembly)) issue('product-variant-design', `variant '${v.id}' names assembly '${assembly}', which does not exist`, vat);
+      } else if (designs !== undefined && design === undefined) issue('product-variant-design', `variant '${v.id}' names design '${v.design}', which does not exist`, vat);
       if (v.lengthMm !== undefined && !(typeof v.lengthMm === 'number' && v.lengthMm > 0)) issue('product-variant-length', `variant '${v.id}' has length ${String(v.lengthMm)}`, vat);
       for (const [axis, value] of Object.entries(v.options ?? {})) {
         const values = axes.get(axis);
         if (values === undefined) issue('product-option-unknown', `variant '${v.id}' sets option '${axis}', which ${p.id} does not declare`, vat);
         else if (!values.has(value)) issue('product-option-unknown', `variant '${v.id}' sets ${axis} to '${value}', which is not one of its values`, vat);
       }
-      const shape = JSON.stringify([v.design, v.lengthMm ?? null, Object.entries(v.options ?? {}).sort()]);
+      // A design and an assembly can share an id. Labels are never identity.
+      const kind = assembly === undefined ? 'design' : 'assembly';
+      const key = `${kind}:${assembly ?? v.design}`;
+      const shape = JSON.stringify([key, v.lengthMm ?? null, Object.entries(v.options ?? {}).sort()]);
       const twin = shapes.get(shape);
-      if (twin !== undefined) issue('product-variants-ambiguous', `${p.id}: variants '${twin}' and '${v.id}' are the same design, length and options`, vat, 'warning');
+      if (twin !== undefined) issue('product-variants-ambiguous', `${p.id}: variants '${twin}' and '${v.id}' are the same ${kind}, length and options`, vat, 'warning');
       else shapes.set(shape, v.id);
-      const elsewhere = familyOf.get(v.design);
-      if (elsewhere !== undefined && elsewhere !== p.id) issue('product-design-shared', `design '${v.design}' is a variant of ${elsewhere} and of ${p.id}`, vat, 'warning');
-      familyOf.set(v.design, p.id);
+      const elsewhere = familyOf.get(key);
+      if (elsewhere !== undefined && elsewhere !== p.id) issue(`product-${kind}-shared`, `${kind} '${assembly ?? v.design}' is a variant of ${elsewhere} and of ${p.id}`, vat, 'warning');
+      familyOf.set(key, p.id);
       if (v.partNumber !== undefined) {
         if (p.partNumber !== undefined && /X/.test(p.partNumber) && !isVariantNumber(p.partNumber, v.partNumber)) {
           issue('product-variant-pn', `variant '${v.id}' is numbered ${v.partNumber}, outside its family's ${p.partNumber}`, vat, 'warning');

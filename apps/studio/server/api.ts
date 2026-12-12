@@ -85,6 +85,7 @@ import { designRenamesOf, followDesignRenames, inventoryRecordsOf } from './inve
 import type { InventoryStore } from './inventory/store.ts';
 import { UNIT_ROUTES, handleUnitsRequest, isUnitsPath } from './units/api.ts';
 import { HOME_ROUTES, handleHomeRequest } from './home.ts';
+import { recoverInterruptedGroups } from './atomic-write.ts';
 import { CHANGE_ROUTES, handleChangesRequest, isChangesPath } from './changes/api.ts';
 import type { ChangeStore } from './changes/types.ts';
 import type { UnitTestStore } from './units/store.ts';
@@ -137,6 +138,7 @@ import type { EventHub } from './events.ts';
 import { handleHistoryRequest, HISTORY_ROUTES } from './history/api.ts';
 import { ASSEMBLY_ROUTES, designUse, handleAssemblyRequest, usedAsSubassemblyRefusal, withDesignLibrary } from './assemblies.ts';
 import { DRAFT_SCOPE, isDraftWrite } from './auth/draft-grant.ts';
+import { readCadReceipt } from './cad-receipt.ts';
 import { CAD_PUBLISH_ROUTES, handleCadPublish, isCadPublishPath } from './cad-publish.ts';
 import { FIT_CONTEXT_ROUTES, handleFitRequest, isFitPath } from './fit-context.ts';
 import type { HistorySource } from './history/source.ts';
@@ -337,6 +339,8 @@ export interface WorkbenchDeps {
   now?: () => string;
   /** who is using a studio without a login (`WIREHUB_LOCAL_USER`, else git's user.name) */
   localUser?: StudioUser;
+  /** Opaque local recovery namespace. Never return the catalog path or raw organisation id. */
+  draftScope?: (user: StudioUser) => string | undefined;
   /**
    * The optional git export (`WIREHUB_GIT_AUTOCOMMIT=true` on the standalone
    * server). Absent → `GET /api/backup` answers "off".
@@ -1314,6 +1318,7 @@ export function apiRouteTable(): RouteSpec[] {
 }
 
 export async function handleWorkbenchRequest(asked: ApiRequest, deps: WorkbenchDeps): Promise<ApiResponse> {
+  recoverInterruptedGroups();
   // `/api/v1/…` is `/api/…` (canonical-path.ts): one spelling for every rule below
   const request = asked.path.startsWith('/api/v1') ? { ...asked, path: withoutApiVersion(asked.path) } : asked;
   // a POST with an Idempotency-Key: a retry answers the first answer (idempotency.ts)
@@ -1391,7 +1396,10 @@ async function dispatchWorkbenchRequest(request: ApiRequest, deps: WorkbenchDeps
   if (isInventoryPath(request.path)) return handleInventoryRequest(request, deps, request.user ?? deps.localUser ?? LOCAL_FALLBACK);
   if (isUnitsPath(request.path)) return handleUnitsRequest(request, deps, request.user ?? deps.localUser ?? LOCAL_FALLBACK);
   // change orders and deviations: their own rows; a release runs its revisions' release steps in one unit of work (changes/release.ts)
-  if (isChangesPath(request.path)) return handleChangesRequest(request, deps, routeWorkbenchRequest);
+  if (isChangesPath(request.path)) {
+    const handle = () => handleChangesRequest(request, deps, routeWorkbenchRequest);
+    return isWriteMethod(request.method) ? withWriteLock(handle) : handle();
+  }
   // jobs: a job's state, an import's plan published (§7.5)
   if (isJobPath(request.path)) return handleJobRequest(request, deps);
   // native tool outputs of a board: the run pins the source and enqueues a job (docs/jobs-and-tool-packs.md)
@@ -1399,6 +1407,7 @@ async function dispatchWorkbenchRequest(request: ApiRequest, deps: WorkbenchDeps
   // re-run and compare a tool run; portable packages with an offline verifier (repro/api.ts)
   if (isReproPath(request.path)) return handleReproRequest(request, deps);
   // a CAD publish: each item its own unit of work, under the write lock (cad-publish.ts)
+  if (request.path.startsWith('/api/imports/cad/receipts/')) return readCadReceipt(request, deps);
   if (isCadPublishPath(request.path)) return handleCadPublish(request, deps, routeWorkbenchRequest);
   const io = parseModuleIoPath(request.path);
   if (io !== undefined) return handleModuleIo(request, io, deps);
@@ -1727,6 +1736,7 @@ export function blobSafetyHeaders(mediaType: string, sha256: string, filename?: 
 }
 
 export async function routeWorkbenchRequest(asked: ApiRequest, deps: WorkbenchDeps): Promise<ApiResponse> {
+  recoverInterruptedGroups();
   // `/api/v1/…` is `/api/…` (canonical-path.ts): a batch's requests and in-process callers too
   const request = asked.path.startsWith('/api/v1') ? { ...asked, path: withoutApiVersion(asked.path) } : asked;
   const method = request.method.toUpperCase();
@@ -1753,7 +1763,10 @@ export async function routeWorkbenchRequest(asked: ApiRequest, deps: WorkbenchDe
   if (head === 'firmware') return handleFirmwareRequest(request, parts, deps);
   if (head === 'knowledge') return handleKnowledgeRequest(request, parts, deps);
   if (head === 'me' && id === undefined) {
-    return method === 'GET' ? ok({ user, ...(deps.instance === undefined ? {} : { instance: deps.instance }) }) : methodNotAllowed(method, ['GET']);
+    // Keep the standard identity response independent of the storage backend.
+    const query = new URLSearchParams(request.path.split('?')[1] ?? '');
+    const draftScope = query.get('draftScope') === '1' ? deps.draftScope?.(user) : undefined;
+    return method === 'GET' ? ok({ user, ...(draftScope === undefined ? {} : { draftScope }), ...(deps.instance === undefined ? {} : { instance: deps.instance }) }) : methodNotAllowed(method, ['GET']);
   }
 
   if (head === 'backup') {

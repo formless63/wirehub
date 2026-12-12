@@ -12,6 +12,8 @@
  * Shared by the server (`server/units/`) and the browser; no runtime dependencies.
  */
 
+import type { BuildVariant } from '../server/inventory/types.ts';
+
 export const UNIT_TEST_KINDS = ['continuity', 'bench'] as const;
 export type UnitTestKind = (typeof UNIT_TEST_KINDS)[number];
 export const UNIT_TEST_KIND_LABEL: Record<UnitTestKind, string> = { continuity: 'Continuity', bench: 'Bench' };
@@ -25,17 +27,20 @@ export const UNIT_TEST_RESULTS = ['pass', 'fail'] as const;
 export type UnitTestResult = (typeof UNIT_TEST_RESULTS)[number];
 
 /** `bat-<10 hex>.<n>` */
-export const UNIT_ID = /^bat-[0-9a-f]{10}\.[1-9][0-9]{0,4}$/;
+export const UNIT_ID = /^bat-[0-9a-f]{10}\.[1-9][0-9]{0,15}$/;
 export const UNIT_TEST_ID = /^ut-[0-9a-f]{10}$/;
 
 /** What a result covered, at the design state the unit was built to. */
 export interface UnitCoverage {
+  buildVariant?: BuildVariant;
   /** sha256 of the covered content (`server/units/coverage.ts`) */
   sha: string;
   /** the saved revision it was taken from; absent = the working copy at the time */
   rev?: number;
   /** continuity: how many checks the spec held */
   checks?: number;
+  /** Limits used at test time. Older results have no recorded limits. */
+  criteria?: Record<string, number>;
 }
 
 /** One recorded result. Written once. */
@@ -69,6 +74,7 @@ export interface UnitTestView extends UnitTest {
 
 /** A built unit as the API lists it. */
 export interface BuiltUnit {
+  buildVariant?: BuildVariant;
   id: string;
   design: string;
   /** the design's label */
@@ -95,6 +101,8 @@ export function unitName(u: Pick<BuiltUnit, 'serial' | 'batchCode' | 'builtAt' |
 
 /** What `POST /api/units/:id/tests` takes. */
 export interface UnitTestInput {
+  /** Operator explicitly used the current saved plan instead of the as-built revision. */
+  target?: { rev: number; sha: string };
   kind: UnitTestKind;
   result: UnitTestResult;
   note?: string;
@@ -107,6 +115,30 @@ export function unitTestInputProblems(input: unknown): string[] {
   const out: string[] = [];
   if (!UNIT_TEST_KINDS.includes(r.kind as UnitTestKind)) out.push(`kind: one of ${UNIT_TEST_KINDS.join(', ')}.`);
   if (!UNIT_TEST_RESULTS.includes(r.result as UnitTestResult)) out.push(`result: one of ${UNIT_TEST_RESULTS.join(', ')}.`);
+  if (r.target !== undefined) {
+    const target = r.target as Partial<UnitCoverage> | null;
+    if (!Number.isSafeInteger(target?.rev) || (target?.rev ?? -1) < 0 || typeof target?.sha !== 'string' || !/^[a-f0-9]{64}$/.test(target.sha))
+      out.push('Choose a saved revision and its exact test plan.');
+  }
   if (r.note !== undefined && r.note !== null && !(typeof r.note === 'string' && r.note.length <= 2000)) out.push('note: text up to 2000.');
   return out;
+}
+
+/** Queue membership is advisory. No result is required to finish or release a build. */
+export type QueueState = 'pending' | 'failed' | 'stale' | 'unknown' | 'passed';
+export type QueueFilter = QueueState | 'review' | 'all';
+export interface PlanGroup {
+  buildVariant?: BuildVariant;
+  design: string;
+  label: string;
+  rev?: number;
+  coverage?: UnitCoverage;
+  counts: Record<QueueState, number>;
+}
+
+export function queueState(test?: UnitTestView): QueueState {
+  if (!test) return 'pending';
+  if (test.result === 'fail') return 'failed';
+  if (test.applies === 'unknown' || test.applies === 'stale') return test.applies;
+  return 'passed';
 }

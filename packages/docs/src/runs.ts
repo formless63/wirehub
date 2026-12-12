@@ -5,7 +5,7 @@
  * variants all read the cut through here so they agree.
  */
 
-import { passThroughRuns, type CableDesign, type Db } from '@wirehub/model';
+import { continuousRuns, continuousCutMm, type CableDesign, type Db } from '@wirehub/model';
 
 export interface TrunkRuns {
   /** the run segments cut from this trunk, in design order */
@@ -18,23 +18,15 @@ export interface TrunkRuns {
 
 /** Every run segment that is part of another segment's cut. */
 export function runSegmentIds(design: CableDesign, db: Db): Set<string> {
-  return new Set(passThroughRuns(design, db).map((r) => r.segment));
+  return new Set([...continuousRuns(design, db).values()].flatMap(run => run.ids));
 }
 
 /** The runs cut from one trunk segment, and the length they add to its cut. */
 export function runsOfTrunk(design: CableDesign, db: Db, trunk: string): TrunkRuns {
-  const own = passThroughRuns(design, db).filter((r) => r.trunk === trunk);
-  const lengths = own.map((r) => r.lengthMm);
-  const unknown = lengths.some((l) => l === undefined);
-  return {
-    ids: own.map((r) => r.segment),
-    ...(own.length === 0 || unknown ? {} : { longestMm: Math.max(...(lengths as number[])) }),
-    unknown,
-  };
+  return continuousRuns(design, db).get(trunk) ?? { ids: [], unknown: false };
 }
 
 /** The cut for a trunk at `mm` (its own length, or one variation's): plus its longest run. */
 export function cutWithRuns(mm: number | undefined, runs: TrunkRuns): number | undefined {
-  if (mm === undefined || runs.ids.length === 0) return mm;
-  return runs.longestMm === undefined ? mm : mm + runs.longestMm;
+  return continuousCutMm(mm, runs);
 }

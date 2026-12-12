@@ -1,0 +1,306 @@
+{
+  "schema": "wirehub.fit-context/1",
+  "hub": null,
+  "design": {
+    "id": "dc-pigtail-lead",
+    "label": "JST XH 2-pin → flying leads, DC pigtail lead",
+    "revision": 1,
+    "savedAt": "2026-10-01T00:00:00.000Z"
+  },
+  "target": {
+    "kind": "end",
+    "id": "w1@a",
+    "role": null,
+    "note": null,
+    "currentPart": null
+  },
+  "stocks": [
+    {
+      "id": "dc-2core-24awg",
+      "label": "DC power cable, 2 × 24 AWG, red/black",
+      "partNumber": "WIR-00005",
+      "odMm": 3.5,
+      "profile": null,
+      "minBendRadiusMm": 21,
+      "bendRadius": {
+        "basis": "default",
+        "staticMm": 21,
+        "dynamicMm": 52.5,
+        "src": "synthetic example"
+      },
+      "layOrder": {
+        "arrangement": "pair",
+        "direction": "cw",
+        "ring": [
+          "red",
+          "black"
+        ],
+        "src": "synthetic example"
+      },
+      "layPitch": null,
+      "structure": {
+        "kind": "group",
+        "id": "dc-2core-24awg",
+        "label": "DC pair",
+        "role": "cable",
+        "children": [
+          {
+            "kind": "conductor",
+            "id": "red",
+            "color": "red",
+            "material": "tinned-copper",
+            "areaMm2": 0.205,
+            "label": "+V",
+            "insulatedOdMm": 1.2
+          },
+          {
+            "kind": "conductor",
+            "id": "black",
+            "color": "black",
+            "material": "tinned-copper",
+            "areaMm2": 0.205,
+            "label": "0 V",
+            "insulatedOdMm": 1.2
+          },
+          {
+            "kind": "insulation",
+            "id": "jacket",
+            "label": "Jacket",
+            "material": "pvc",
+            "odMm": 3.5,
+            "color": "black"
+          }
+        ]
+      },
+      "bonded": null,
+      "colourCode": "dc-red-black",
+      "jacketMarking": null,
+      "massPerLength": null,
+      "model": null
+    }
+  ],
+  "ends": [
+    {
+      "segment": "w1",
+      "end": "a",
+      "stock": "dc-2core-24awg",
+      "role": "end",
+      "segmentRole": null,
+      "lengthMm": 300,
+      "scope": null,
+      "exit": null
+    }
+  ],
+  "conductors": [
+    {
+      "end": "w1@a",
+      "path": "red",
+      "fate": "terminated",
+      "to": [
+        "j1:1"
+      ]
+    },
+    {
+      "end": "w1@a",
+      "path": "black",
+      "fate": "terminated",
+      "to": [
+        "j1:2"
+      ]
+    }
+  ],
+  "housed": [],
+  "connectors": [
+    {
+      "instance": "j1",
+      "kind": "connector",
+      "def": "jst-xh-2-dc",
+      "label": "JST XH 2-pin housing, DC (1 = +V)",
+      "partNumber": "CON-00010",
+      "revision": null,
+      "model": null,
+      "family": "jst-xh",
+      "gender": "female",
+      "body": "jst-xh-2",
+      "role": "device connector",
+      "mating": {
+        "face": "-z",
+        "clearanceMm": 0.5,
+        "src": "synthetic example"
+      },
+      "envelope": {
+        "bodyMm": [
+          12,
+          6,
+          9
+        ],
+        "backshellZoneMm": 14,
+        "src": "synthetic example"
+      }
+    }
+  ],
+  "processes": [
+    "overmold"
+  ],
+  "notes": [
+    "Flying end: w1:red@b and w1:black@b are stripped and tinned, left free — the design that places this lead as a sub-assembly lands them."
+  ],
+  "handoff": {
+    "schema": "wirehub.fit-handoff/1",
+    "slot": {
+      "id": "dc-pigtail-lead/end:w1@a",
+      "state": "present",
+      "frame": {
+        "id": "dc-pigtail-lead/end:w1@a",
+        "basis": "cad-part-local",
+        "axes": [
+          "x",
+          "y",
+          "z"
+        ]
+      }
+    },
+    "units": {
+      "length": "mm",
+      "angle": "deg",
+      "massPerLength": "g/m"
+    },
+    "legacyFitSha256": "7ca88b875c7e36f25048737465209cbc8cefc50c943854eb6e50998f6887a5bd",
+    "interfaces": [
+      {
+        "id": "dc-pigtail-lead/end:w1@a/connector:j1",
+        "kind": "connector",
+        "record": "connectors/jst-xh-2-dc",
+        "frame": {
+          "id": "dc-pigtail-lead/end:w1@a/connector:j1",
+          "basis": "model-local",
+          "transformToSlot": null
+        },
+        "geometry": {
+          "modelSha256": null,
+          "sourceSha256": null,
+          "parametricSha256": null,
+          "envelope": {
+            "bodyMm": [
+              12,
+              6,
+              9
+            ],
+            "backshellZoneMm": 14,
+            "src": "synthetic example"
+          }
+        },
+        "geometrySha256": "c9149cee29a24f0aad1b9f58859f527a47156cce3b24a7041f625e6e7429f05b",
+        "requirements": {
+          "mating": {
+            "face": "-z",
+            "clearanceMm": 0.5,
+            "src": "synthetic example"
+          }
+        },
+        "provenance": {
+          "frozen": true,
+          "src": "JST XH datasheet housing with a 2-pin DC assignment; synthetic example"
+        }
+      },
+      {
+        "id": "dc-pigtail-lead/end:w1@a/end:w1@a",
+        "kind": "cable",
+        "record": "wires/dc-2core-24awg",
+        "frame": {
+          "id": "dc-pigtail-lead/end:w1@a/end:w1@a",
+          "basis": "cable-exit",
+          "transformToSlot": null
+        },
+        "geometry": {
+          "modelSha256": null,
+          "sourceSha256": null,
+          "parametricSha256": null,
+          "odMm": 3.5,
+          "profile": null,
+          "structure": {
+            "kind": "group",
+            "id": "dc-2core-24awg",
+            "label": "DC pair",
+            "role": "cable",
+            "children": [
+              {
+                "kind": "conductor",
+                "id": "red",
+                "color": "red",
+                "material": "tinned-copper",
+                "areaMm2": 0.205,
+                "label": "+V",
+                "insulatedOdMm": 1.2
+              },
+              {
+                "kind": "conductor",
+                "id": "black",
+                "color": "black",
+                "material": "tinned-copper",
+                "areaMm2": 0.205,
+                "label": "0 V",
+                "insulatedOdMm": 1.2
+              },
+              {
+                "kind": "insulation",
+                "id": "jacket",
+                "label": "Jacket",
+                "material": "pvc",
+                "odMm": 3.5,
+                "color": "black"
+              }
+            ]
+          },
+          "layOrder": {
+            "arrangement": "pair",
+            "direction": "cw",
+            "ring": [
+              "red",
+              "black"
+            ],
+            "src": "synthetic example"
+          },
+          "layPitch": null,
+          "scope": null
+        },
+        "geometrySha256": "dbf1a72ec09b6d2491271d548e45b9bdd45e78ea6e303b59b4847b0800071560",
+        "requirements": {
+          "bendRadius": {
+            "basis": "default",
+            "staticMm": 21,
+            "dynamicMm": 52.5,
+            "src": "synthetic example"
+          }
+        },
+        "provenance": {
+          "frozen": true,
+          "src": "generic two-core 24 AWG DC power cable; synthetic example"
+        }
+      }
+    ],
+    "requirements": {
+      "processes": [
+        {
+          "id": "overmold",
+          "label": "Overmolding",
+          "known": true,
+          "source": "declared",
+          "declared": {
+            "note": "Use a split mold."
+          },
+          "description": "Keep the mating face clear.",
+          "src": "synthetic example"
+        }
+      ]
+    },
+    "fitSha256": "7ba0da9b331dcfb72552024b371059e2f7967280683a8a921cccc32e18c1797d",
+    "provenance": {
+      "designSrc": "synthetic example: a 300 mm 2 × 24 AWG lead with a 2-pin JST XH socket housing at one end and stripped, tinned flying leads at the other, made to be placed as a sub-assembly; part number: synthetic example (CBL- prefix scheme)",
+      "modelLinks": "live",
+      "revision": 1,
+      "savedAt": "2026-10-01T00:00:00.000Z"
+    }
+  },
+  "sha256": "a411612f2c540c6ea11c897c5d9c4ff5256032b2b28c8ffc5ce896206b364f9d"
+}

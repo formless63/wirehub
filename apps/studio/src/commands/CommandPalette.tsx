@@ -63,7 +63,7 @@ import {
   IconWaveSine,
 } from '@tabler/icons-react';
 import type { Db } from '@wirehub/model';
-import { itemSearchRank, libraryItemEntries, type LibraryKind } from '@wirehub/editor-react';
+import { useIntegrationDetails, itemSearchRank, libraryItemEntries, type LibraryKind } from '@wirehub/editor-react';
 
 import type { CableListEntry } from '../cable-list.ts';
 import { matchedPartNumber, normalizePn, pnMatches } from '../pn-search.ts';
@@ -189,6 +189,7 @@ function GroupHeading({ children }: { children: ReactNode }): JSX.Element {
 }
 
 export function CommandPalette(): JSX.Element {
+  const details = useIntegrationDetails();
   const studio = useStudio();
   const registry = useCommandRegistry();
   const commands = useCommands();
@@ -275,7 +276,7 @@ export function CommandPalette(): JSX.Element {
   const projectResults = useMemo<ProjectSummary[]>(() => (isCommandMode || commandQuery.length < 2 ? [] : (knowledge.data?.projects ?? []).filter((p) => matchesKnowledge(p, commandQuery)).slice(0, MAX_ROWS_PER_GROUP)), [knowledge.data, isCommandMode, commandQuery]);
   const noteResults = useMemo<NoteSummary[]>(() => (isCommandMode || commandQuery.length < 2 ? [] : (knowledge.data?.notes ?? []).filter((n) => notePath(n) !== undefined && matchesKnowledge(n, commandQuery)).slice(0, MAX_ROWS_PER_GROUP)), [knowledge.data, isCommandMode, commandQuery]);
 
-  const docsResults = useMemo<DocsEntry[]>(() => (isCommandMode || commandQuery.length < 2 ? [] : searchDocs(docsIndex, commandQuery)), [docsIndex, isCommandMode, commandQuery]);
+  const docsResults = useMemo<DocsEntry[]>(() => (isCommandMode || commandQuery.length < 2 ? [] : searchDocs(docsIndex, commandQuery, 6, details)), [details, docsIndex, isCommandMode, commandQuery]);
 
   const actionResults = useMemo<AppCommand[]>(() => {
     return commands

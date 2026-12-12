@@ -6,7 +6,7 @@
  *
  * Cost, per line:
  * - what comes **from stock** is priced from the lots it would come out of, oldest received first
- *   (FIFO over on-hand lots), at each lot's own `unitCost`; a lot without a cost leaves that part
+ *   (Assigned reels or FIFO over free lots), at each lot's own `unitCost`; a lot without a cost leaves that part
  *   unpriced;
  * - what must be **bought** is priced at the planning price (`planningPrice` in `@wirehub/model`,
  *   the BOM's and the lineup's resolution order): the newest dated offer on or before today, in
@@ -26,6 +26,7 @@ import type { ConvertedCost } from '@wirehub/modules';
 import { costUnit, findComponent, findConnector, findMechanical, findPcba, findWire, planningPrice, type Db, type PartCost } from '@wirehub/model';
 
 import type { ShortageLine } from '../inventory/requirements.ts';
+import { cutLengths, planCuts } from '../inventory/cuts.ts';
 import { freeOf, roundQty, type Allowance, type Lot } from '../inventory/types.ts';
 import { basePack, basePrice, offerDim, type Offer } from './offers.ts';
 import { planningOfferOf } from './pricing.ts';
@@ -119,15 +120,16 @@ function catalogCost(db: Db, line: ShortageLine): { cost: PartCost; isWire: bool
   return cost === undefined ? undefined : { cost, isWire: kind === 'wires' };
 }
 
-/** FIFO over on-hand lots: the price of taking `qty` out of stock. */
-function stockPart(qty: number, lots: readonly Lot[], fallbackCurrency: string | undefined): CostPart {
+/** Assigned reels or FIFO over free lots: the price of taking `qty` out of stock. */
+function stockPart(qty: number, lots: readonly Lot[], fallbackCurrency: string | undefined, cutPlan?: ShortageLine['cutPlan']): CostPart {
+  const shares = cutPlan && new Map(cutPlan.reels.map(r => [r.lot, r.used]));
   let left = qty;
   let amount = 0;
   let currency: string | undefined;
   let priced = true;
   for (const lot of [...lots].sort((a, b) => a.receivedAt.localeCompare(b.receivedAt) || a.id.localeCompare(b.id))) {
     if (left <= 0) break;
-    const take = Math.min(left, lot.onHand);
+    const take = Math.min(left, shares ? shares.get(lot.id) ?? 0 : freeOf(lot));
     if (take <= 0) continue;
     left = roundQty(left - take);
     const cur = lot.currency ?? fallbackCurrency;
@@ -178,65 +180,37 @@ function buyPart(qty: number, line: ShortageLine, offers: readonly Offer[], db: 
   };
 }
 
-/** Best-fit, longest first: where the cuts go on the reels' free parts; what is left unplaced. */
-function placeCuts(cuts: readonly number[], capacities: readonly number[]): { placed: number; unplaced: number[]; remains: number[]; touched: boolean[] } {
-  const remains = [...capacities];
-  const touched = remains.map(() => false);
-  const unplaced: number[] = [];
-  let placed = 0;
-  for (const cut of [...cuts].sort((a, b) => b - a)) {
+// Best-fit decreasing for the individual continuous cuts that still have to be bought.
+export function packCuts(unplaced: readonly number[], packOf: number): number[] {
+  const packs: number[] = [];
+  for (const c of [...unplaced].sort((a, b) => b - a)) {
     let at = -1;
-    for (let i = 0; i < remains.length; i++) if (remains[i]! >= cut && (at === -1 || remains[i]! < remains[at]!)) at = i;
-    if (at === -1) unplaced.push(cut);
-    else {
-      remains[at] = roundQty(remains[at]! - cut);
-      touched[at] = true;
-      placed += cut;
-    }
+    for (let i = 0; i < packs.length; i++) if (packs[i]! >= c && (at === -1 || packs[i]! < packs[at]!)) at = i;
+    if (at === -1) packs.push(roundQty(packOf - c));
+    else packs[at] = roundQty(packs[at]! - c);
   }
-  return { placed: roundQty(placed), unplaced, remains, touched };
+  return packs;
 }
 
 function wasteOf(line: ShortageLine, allowance: Allowance, buildQty: number, lots: readonly Lot[], packOf: number | undefined): Waste | undefined {
   if (line.dim !== 'length' || line.needed === undefined || line.pieces === undefined || line.pieces.length === 0) return undefined;
-  const raw = line.pieces.reduce((s, mm) => s + mm + allowance.perCutMm, 0);
-  // the scrap percentage stretches each cut, as the reservation does (`engine.ts` reserve)
-  const factor = raw > 0 ? line.needed / (raw * buildQty) : 1;
-  const cuts = Array.from({ length: buildQty }, () => line.pieces!.map((mm) => roundQty((mm + allowance.perCutMm) * factor))).flat();
+  const lengths = cutLengths(line.pieces, allowance);
+  const fit = line.cutPlan ?? planCuts(lengths, buildQty, lots);
   const cut = roundQty(line.pieces.reduce((s, mm) => s + mm, 0) * buildQty);
   const allowanceTotal = roundQty(allowance.perCutMm * line.pieces.length * buildQty);
   const scrap = Math.max(0, roundQty(line.needed - cut - allowanceTotal));
-  const shortest = Math.min(...cuts);
-  // what this design already holds or took is its own; only a fresh build is placed on free reels
-  const fresh = line.reservedHere === 0 && line.consumedHere === 0;
-  const reels = fresh ? lots.filter((l) => l.dim === 'length' && freeOf(l) > 0) : [];
-  const fit = placeCuts(cuts, reels.map(freeOf));
-  const drop = roundQty(fit.remains.reduce((s, left, i) => s + (fit.touched[i] === true && left > 0 && left < shortest ? left : 0), 0));
-  const out: Waste = { cut, allowance: allowanceTotal, scrap, fromStock: fit.placed, drop, buy: roundQty(fit.unplaced.reduce((s, c) => s + c, 0)) };
-  if (!fresh) {
-    // held stock is cut when units are finished: only the shortfall is bought, loose
-    out.fromStock = roundQty(line.needed - (line.short ?? 0));
-    out.buy = line.short ?? 0;
-  }
+  const shortest = lengths.reduce((a, b) => Math.min(a, b), Infinity);
+  const drop = roundQty(fit.reels.reduce((sum, r) => sum + (r.used > 0 && r.remaining < shortest ? r.remaining : 0), 0));
+  const out: Waste = { cut, allowance: allowanceTotal, scrap, fromStock: roundQty(line.needed - fit.missing), drop, buy: fit.missing };
   if (packOf !== undefined && out.buy > 0) {
-    const tooLong = fit.unplaced.filter((c) => c > packOf);
-    if (tooLong.length > 0) out.tooLong = Math.max(...tooLong);
-    else if (fresh) {
-      // the unplaced cuts into new packs, best fit as on the shelf
-      const packs: number[] = [];
-      for (const c of [...fit.unplaced].sort((a, b) => b - a)) {
-        let at = -1;
-        for (let i = 0; i < packs.length; i++) if (packs[i]! >= c && (at === -1 || packs[i]! < packs[at]!)) at = i;
-        if (at === -1) packs.push(roundQty(packOf - c));
-        else packs[at] = roundQty(packs[at]! - c);
-      }
+    const unplaced = fit.cuts.filter(c => !c.lot).map(c => c.qty);
+    const tooLong = unplaced.filter((c) => c > packOf);
+    if (tooLong.length > 0) out.tooLong = tooLong.reduce((a, b) => Math.max(a, b), 0);
+    else {
+      const packs = packCuts(unplaced, packOf);
       out.packs = packs.length;
       out.pack = packOf;
       out.leftover = roundQty(packs.reduce((s, l) => s + l, 0));
-    } else {
-      out.packs = Math.ceil(roundQty(out.buy / packOf));
-      out.pack = packOf;
-      out.leftover = roundQty(out.packs * packOf - out.buy);
     }
   }
   return out;
@@ -272,7 +246,7 @@ export function sourcingOf(
       const buy = waste?.buy ?? short;
       const fromStock = Math.max(0, roundQty(want - buy));
       const parts: CostPart[] = [];
-      if (fromStock > 0) parts.push(stockPart(fromStock, lots, fallback));
+      if (fromStock > 0) parts.push(stockPart(fromStock, lots, fallback, line.cutPlan));
       if (buy > 0) parts.push(buyPart(buy, line, offers, db, today, waste?.packs === undefined ? undefined : (pack) => (pack === waste.pack ? waste.packs : undefined)));
       const cost: LineCost = { parts, ...(line.needed === undefined ? { atLeast: true } : {}) };
       const currencies = new Set(parts.map((p) => p.currency ?? ''));

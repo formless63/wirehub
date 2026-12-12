@@ -10,6 +10,7 @@
 
 import type { CableDesign, Db } from '@wirehub/model';
 import type { PrintedApproval, RevisionRow } from '@wirehub/docs';
+import type { DrawingSidecar } from './documents.ts';
 import type { DepictionSource } from '@wirehub/render-svg';
 
 /** What the editor has open: the working copy, or one saved revision. */
@@ -36,7 +37,7 @@ export interface DocumentRelease {
   /** a saved revision's label as its title block prints it (`Rev 3` → `3`); absent: its number */
   labels?: (rev: number) => string | undefined;
   /** a saved revision's recorded release (approvals off), so the preview prints RELEASED as the server does */
-  released?: (rev: number) => { by: string; at: string } | undefined;
+  released?: (rev: number) => { by: string; at: string; changeOrder?: string; hardware?: true } | undefined;
   /** a saved revision released before sheets printed the drawing's own revision in REV: it keeps its design label there */
   legacyRev?: (rev: number) => boolean;
   /** a saved revision released before the documents spelled it mold: its sheets keep "mould", as the server prints them */
@@ -45,7 +46,7 @@ export interface DocumentRelease {
   legacyAssembly?: (rev: number) => boolean;
   /** a saved revision released before the three-band drawing: its drawing and BOM keep the layout they were released with */
   legacyLayout?: (rev: number) => 'before-bands' | 'bands-1' | 'bands-2' | 'bands-3' | 'bands-4' | 'bands-5' | 'bands-6' | 'bands-7' | undefined;
-  load: (rev: number) => Promise<{ design: CableDesign; db: Db; depictions?: DepictionSource } | undefined>;
+  load: (rev: number) => Promise<{ design: CableDesign; db: Db; depictions?: DepictionSource; drawing?: DrawingSidecar } | undefined>;
 }
 
 /** What the Documents view prints: the working copy or a saved revision. */

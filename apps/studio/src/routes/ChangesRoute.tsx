@@ -15,6 +15,8 @@ import {
   DISPOSITION_LABEL, STATUS_LABEL, changeAction, changeKey, changesKey, createChange, directoryKey, fetchDirectory, fetchChange, fetchChanges, fetchImpact, getJson, inboxKey, postJson, recordLink, saveChange, statusLabel, statusTone,
   type Answer, type ChangeKind, type ChangeStatus, type ChangeSummary, type ChangeView, type Disposition, type ImpactItem, type Person,
 } from '../changes.browser.ts';
+import { DesignActions } from '../changes/DesignActions.tsx';
+import { versionsKey } from '../versions.browser.ts';
 import { useItemRefs } from '../knowledge/refs.tsx';
 import { EmptyState } from '../shell/EmptyState.tsx';
 import { RouteHeader } from '../shell/RouteHeader.tsx';
@@ -259,7 +261,16 @@ export function ChangeRoute(): JSX.Element {
       setAck({ items: (out.body['items'] as { label: string; issues: { message?: string }[] }[] | undefined) ?? [] });
       return;
     }
-    if (await after(out, done)) setComment('');
+    if (!await after(out, done)) return;
+    setComment('');
+    if (action === 'release') {
+      for (const item of c.items) {
+        if (!item.record.startsWith('design:')) continue;
+        const id = item.record.slice('design:'.length);
+        void client.invalidateQueries({ queryKey: versionsKey(id) });
+        void client.invalidateQueries({ queryKey: ['studio', 'version', id] });
+      }
+    }
   };
   const save = async (patch: Record<string, unknown>, done?: string): Promise<boolean> => {
     if (c === undefined) return false;
@@ -362,6 +373,7 @@ export function ChangeRoute(): JSX.Element {
             </Section>
             <Section id="change-items" title={deviation ? 'Item' : 'Items'} summary={`${c.items.length}`} testId="change-items">
               <DataTable label="Affected items" testId="change-item-list" rows={c.items} columns={columns} getRowId={(i) => i.record} rowAttrs={(i) => ({ 'data-record': i.record })} empty={<span className="text-faint">No items yet.</span>} />
+              {c.items.map(item => <DesignActions key={item.record} item={item} deviation={deviation} />)}
               {draft && !(deviation && c.items.length >= 1) ? <div className="mt-1.5 max-w-md"><Combobox aria-label="Add an item" placeholder="Add a design or library record…" value={null} options={addOptions}
                 onValueChange={(record) => void save({ items: [...(itemsPatch(c.items).items as unknown[]), { record }] })} /></div> : null}
             </Section>

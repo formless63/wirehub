@@ -4,11 +4,12 @@
  * a batch code and what was measured; list batches. Each form is one request; a refusal stays in it.
  */
 
+import { variantLabel } from '../inventory/variant.ts';
 import { Button, Checkbox, Field, Input, NumberInput, Select, Textarea } from '@wirehub/editor-react';
 import { formatMassValue } from '@wirehub/model';
 import { useState, type JSX } from 'react';
 
-import { completeUnits, receiveFinishedBatch, DIM_UNITS, editLot, formatDuration, formatQty, locationPaths, UNIT_FACTOR, updateLocation, type Batch, type Location, type Lot, type Reservation } from '../inventory.browser.ts';
+import { shortLines, completeUnits, receiveFinishedBatch, DIM_UNITS, editLot, formatDuration, formatQty, locationPaths, UNIT_FACTOR, updateLocation, type Batch, type Location, type Lot, type Reservation } from '../inventory.browser.ts';
 import { localDateTime } from '../when.ts';
 import { ReturnLeftoverButton } from './ReturnLeftover.tsx';
 import { LocationSelect, Shell } from './dialogs.tsx';
@@ -108,16 +109,12 @@ export function LocationDialog({ location, locations, onClose, onDone }: { locat
 
 const splitSerials = (text: string): string[] => text.split(/[\s,;]+/).map((s) => s.trim()).filter((s) => s !== '');
 
-/** Lines of a reservation that hold less than they need: their parts are not taken from stock. */
-export function shortLines(r: Reservation): number {
-  return r.lines.filter((l) => l.allocations.reduce((s, a) => s + a.qty, 0) < l.needed - 1e-6).length;
-}
-
 /**
  * Finish units of a build: some of them now, the rest later. Takes each unit's share of what the
  * reservation holds, records the batch (serials, code, time) and can shelve the finished units.
  */
 export function CompleteDialog({ reservation, label, locations, onClose, onDone }: { reservation: Reservation; label: string; locations: readonly Location[]; onClose: () => void; onDone: (batch: Batch) => void }): JSX.Element {
+  const [exception, setException] = useState('');
   const done = reservation.unitsDone ?? 0;
   const left = Math.max(0, reservation.buildQty - done);
   const [units, setUnits] = useState<number | null>(Math.min(1, left));
@@ -139,6 +136,7 @@ export function CompleteDialog({ reservation, label, locations, onClose, onDone 
     if (shelve && into === undefined) return setError('Choose where the finished units go.');
     setBusy(true);
     const out = await completeUnits(reservation, {
+      ...(exception.trim() ? { materialException: exception.trim() } : {}),
       units: good,
       ...((failed ?? 0) > 0 ? { failed: failed ?? 0 } : {}),
       ...(batchCode.trim() === '' ? {} : { batchCode: batchCode.trim() }),
@@ -157,7 +155,7 @@ export function CompleteDialog({ reservation, label, locations, onClose, onDone 
       open
       onClose={onClose}
       title={`Finish units of ${label}`}
-      description={<>{done} of {reservation.buildQty} done{shortLines(reservation) > 0 ? <span className="text-warn"> · {shortLines(reservation)} line{shortLines(reservation) === 1 ? '' : 's'} short, not taken from stock</span> : null}</>}
+      description={<>{variantLabel(reservation.buildVariant)} {done} of {reservation.buildQty} done{shortLines(reservation) > 0 ? <span className="text-warn"> · {shortLines(reservation)} line{shortLines(reservation) === 1 ? '' : 's'} short</span> : null}</>}
       busy={busy}
       error={error}
       submit={() => void submit()}
@@ -173,9 +171,14 @@ export function CompleteDialog({ reservation, label, locations, onClose, onDone 
         <Textarea aria-label="Serials" rows={2} mono value={serials} onChange={(e) => setSerials(e.target.value)} />
       </Field>
       <div className="flex flex-wrap items-center gap-2">
-        <Checkbox checked={shelve} onCheckedChange={setShelve} label="Put the finished units in stock" />
+        {reservation.buildVariant ? <span className="text-dim">Variant units stay identified by batch and serial, separate from base design stock.</span> : <Checkbox checked={shelve} onCheckedChange={setShelve} label="Put the finished units in stock" />}
         {shelve ? <div className="min-w-48 flex-1"><LocationSelect locations={locations} value={into} onChange={setInto} /></div> : null}
       </div>
+      {shortLines(reservation) > 0 || (failed ?? 0) > 0 || error ? (
+        <Field label="Other material source or exception" hint="Required when issued and held stock cannot cover these units. Unfilled quantities stay on the batch.">
+          <Input value={exception} onChange={e => setException(e.target.value)} maxLength={500} />
+        </Field>
+      ) : null}
       <Field label="Note"><Input value={note} onChange={(e) => setNote(e.target.value)} /></Field>
     </Shell>
   );
@@ -186,10 +189,10 @@ export function CompleteDialog({ reservation, label, locations, onClose, onDone 
  * revision (the latest by default), with its code and serials. No parts are taken from stock; the
  * units' tests are checked against that revision.
  */
-export function ReceiveBatchDialog({ design, label, revisions, locations, onClose, onDone }: { design: string; label: string; revisions: readonly number[]; locations: readonly Location[]; onClose: () => void; onDone: (batch: Batch) => void }): JSX.Element {
+export function ReceiveBatchDialog({ design, label, revisions, initialRev, locations, onClose, onDone }: { initialRev?: number; design: string; label: string; revisions: readonly number[]; locations: readonly Location[]; onClose: () => void; onDone: (batch: Batch) => void }): JSX.Element {
   const latest = revisions.at(-1);
   const revName = useRevName(design);
-  const [rev, setRev] = useState<number | undefined>(latest);
+  const [rev, setRev] = useState<number | undefined>(initialRev !== undefined && revisions.includes(initialRev) ? initialRev : latest);
   const [units, setUnits] = useState<number | null>(1);
   const [batchCode, setBatchCode] = useState('');
   const [serials, setSerials] = useState('');
@@ -267,6 +270,7 @@ export function BatchList({ batches, labelOf, estimate, variantName, lotName, ca
           <li key={b.id} className="flex flex-wrap items-baseline gap-x-2" data-batch={b.id} title={localDateTime(b.at)}>
             <span className="w-28 text-faint">{localDateTime(b.at)}</span>
             {name === undefined ? null : <span className="font-medium">{name}</span>}
+            {b.buildVariant ? <strong>{variantLabel(b.buildVariant)}</strong> : null}
             {b.rev === undefined ? null : <span className="font-mono text-2xs" title="The saved revision these units were built to">{b.item.kind === 'designs' ? <RevName design={b.item.id} rev={b.rev} /> : `Rev ${b.rev}`}</span>}
             <span>{b.units} good{b.failed > 0 ? <span className="text-warn"> · {b.failed} failed</span> : null}</span>
             {b.batchCode === undefined ? null : <span className="font-mono text-2xs">{b.batchCode}</span>}
@@ -285,7 +289,7 @@ export function BatchList({ batches, labelOf, estimate, variantName, lotName, ca
             {b.outputLot === undefined ? null : <span className="text-faint">→ {lotName?.(b.outputLot) ?? 'stock'}</span>}
             {!canReturn || b.reservation === undefined ? null : <ReturnLeftoverButton reservation={b.reservation} />}
             {deviationsCovering(deviations.data?.changes ?? [], b).map((d) => <Link key={d.number} to="/changes/$number" params={{ number: d.number }} title={d.title} className="no-underline"><Chip tone="warn" mono data-testid="batch-deviation">{d.number}</Chip></Link>)}
-            {b.note === undefined ? null : <span className="min-w-0 truncate text-dim">{b.note}</span>}
+            {b.note === undefined ? null : <span title={b.note} className={b.note.includes('Material exception:') ? 'min-w-0 break-words text-warn' : 'min-w-0 truncate text-dim'}>{b.note}</span>}
           </li>
         );
       })}

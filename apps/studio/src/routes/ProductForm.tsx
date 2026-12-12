@@ -63,7 +63,16 @@ export function ProductForm({ text, onChange, designs, assemblies = [] }: { text
         <Field label="Lifecycle"><Select aria-label={`Variant ${index + 1} lifecycle`} value={lifecycleOf(v)} options={statuses} onValueChange={(state) => variant(index, withLifecycle(v, state as LifecycleState))} /></Field>
         <Field label="Note"><Input aria-label={`Variant ${index + 1} note`} value={v.note ?? ''} onChange={(e) => variant(index, { ...v, note: e.target.value })} /></Field>
         {(value.options ?? []).map((axis) => <Field key={axis.id} label={axis.label || 'Option'}><Select aria-label={`Variant ${index + 1} ${axis.label || 'option'}`} value={v.options?.[axis.id] ?? '__none__'} options={[{ value: '__none__', label: 'Not specified' }, ...axis.values.map((x) => ({ value: x.id, label: x.label || 'Unnamed value' }))]} onValueChange={(selected) => { const options = { ...v.options }; if (selected === '__none__') delete options[axis.id]; else options[axis.id] = selected; variant(index, { ...v, options }); }} /></Field>)}
-        <Button size="xs" onClick={() => save({ ...value, variants: value.variants.filter((_, i) => i !== index) })}>Remove variant</Button>
+        <div className="col-span-2 flex gap-2">
+          <Button size="xs" title="Reuse this build and its options with a new name and number" onClick={() => {
+            const { partNumber: _number, ...build } = v;
+            const copy = { ...build, id: newRecordId('variant', value.variants.map(item => item.id)), label: `${v.label || 'Variant'} copy` };
+            const variants = [...value.variants];
+            variants.splice(index + 1, 0, copy);
+            save({ ...value, variants });
+          }}>Copy variant</Button>
+          <Button size="xs" onClick={() => save({ ...value, variants: value.variants.filter((_, i) => i !== index) })}>Remove variant</Button>
+        </div>
       </fieldset>)}
       <Button className="self-start" onClick={() => save({ ...value, variants: [...value.variants, { id: newRecordId('variant', value.variants.map((v) => v.id)), design: '', label: '' }] })}>Add variant</Button>
     </>}

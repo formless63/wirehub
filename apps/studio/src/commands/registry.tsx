@@ -134,7 +134,20 @@ export function createCommandRegistry(): CommandRegistry {
 
 const CommandRegistryContext = createContext<CommandRegistry | undefined>(undefined);
 
+const ModalShortcuts = createContext<{ current: number } | undefined>(undefined);
+
+/** A modal editing its own inputs can suspend the underlying editor until it closes. */
+export function useSuspendShortcuts(open: boolean): void {
+  const depth = useContext(ModalShortcuts);
+  useEffect(() => {
+    if (!open || !depth) return;
+    depth.current++;
+    return () => { depth.current--; };
+  }, [open, depth]);
+}
+
 export function CommandRegistryProvider({ children }: { children: ReactNode }): JSX.Element {
+  const depth = useRef(0);
   const registryRef = useRef<CommandRegistry | undefined>(undefined);
   registryRef.current ??= createCommandRegistry();
   const registry = registryRef.current;
@@ -143,6 +156,11 @@ export function CommandRegistryProvider({ children }: { children: ReactNode }): 
     function onKeyDown(event: KeyboardEvent): void {
       const combo = comboFromEvent(event);
       if (combo === '') return;
+      if (depth.current > 0) {
+        // Keep the browser's text editing and the dialog's navigation keys.
+        if (combo === 'Ctrl+S') event.preventDefault();
+        return;
+      }
       // every shortcut but Ctrl+K is ignored while typing — see the file header
       if (isTypingTarget(event.target) && combo !== 'Ctrl+K') return;
       if (registry.runShortcut(combo)) event.preventDefault();
@@ -153,7 +171,11 @@ export function CommandRegistryProvider({ children }: { children: ReactNode }): 
     return () => document.removeEventListener('keydown', onKeyDown, true);
   }, [registry]);
 
-  return <CommandRegistryContext.Provider value={registry}>{children}</CommandRegistryContext.Provider>;
+  return (
+    <CommandRegistryContext.Provider value={registry}>
+      <ModalShortcuts.Provider value={depth}>{children}</ModalShortcuts.Provider>
+    </CommandRegistryContext.Provider>
+  );
 }
 
 export function useCommandRegistry(): CommandRegistry {

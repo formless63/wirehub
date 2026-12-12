@@ -7,11 +7,11 @@
  * hub history; setup rows from the documents branding, the part-number file and the domain modules.
  */
 
-import { useQuery } from '@tanstack/react-query';
+import { useQuery, type UseQueryResult } from '@tanstack/react-query';
 import { Link, type LinkProps } from '@tanstack/react-router';
-import { Page, StatusDot, type Tone } from '@wirehub/editor-react';
+import { authorLabel, integrationLabel, useIntegrationDetails, Page, StatusDot, type Tone } from '@wirehub/editor-react';
 import { partNumberReport } from '@wirehub/model';
-import { useMemo, type JSX, type ReactNode } from 'react';
+import { useEffect, useMemo, useState, type JSX, type ReactNode } from 'react';
 
 import { describeJob, kindLabel } from './JobsRoute.tsx';
 import { fetchHome, homeKey, othersChanges, recentFailures, shortLines } from '../home.browser.ts';
@@ -22,7 +22,8 @@ import { fetchHubHistory, historyKey } from '../history.browser.ts';
 import { fetchInventory, inventoryKey, unwrap } from '../inventory.browser.ts';
 import { fetchJobs, jobsKey } from '../jobs.browser.ts';
 import { request } from '../persistence.browser.ts';
-import { cableListKey, loadCableList } from '../queries.ts';
+import { loadPartNumberData, partNumbersKey } from '../part-numbers.browser.ts';
+import { cableListKey, dbKey, loadCableList, loadDb } from '../queries.ts';
 import { fetchBranding, brandingKey } from '../settings.browser.ts';
 import { loadSetup } from '../setup.browser.ts';
 import { registeredPartNumberScheme } from '../modules.browser.ts';
@@ -108,6 +109,7 @@ function GroupView({ group }: { group: Group }): JSX.Element {
 
 export function HomeRoute(): JSX.Element {
   const studio = useStudio();
+  const details = useIntegrationDetails();
   const names = useRecordNames();
   const readOnly = studio.me?.role === 'viewer';
   const home = useQuery({ queryKey: homeKey, queryFn: () => unwrap(fetchHome()), retry: false, staleTime: 30_000 });
@@ -138,6 +140,10 @@ export function HomeRoute(): JSX.Element {
   const setup = useQuery({ queryKey: ['studio', 'setup'], queryFn: () => unwrap(loadSetup()), retry: false, staleTime: 60_000, enabled: !readOnly });
   const pnFile = useQuery({ queryKey: ['studio', 'home', 'pn-file'], queryFn: () => unwrap(request<{ scheme?: unknown }>('/api/part-numbers')), retry: false, staleTime: 60_000, enabled: !readOnly });
 
+  // Observe the shell's shared queries too. Their offline fallbacks are useful but incomplete.
+  const library = useQuery({ queryKey: dbKey, queryFn: loadDb, staleTime: 30_000 });
+  const numbers = useQuery({ queryKey: partNumbersKey, queryFn: () => loadPartNumberData(), staleTime: 30_000 });
+
   const report = useMemo(
     () => (studio.partNumbers === undefined ? undefined : partNumberReport(studio.db, studio.partNumbers.designs ?? [], studio.partNumbers.drawings ?? {}, studio.partNumbers.scheme, studio.partNumbers.extra)),
     [studio.db, studio.partNumbers],
@@ -151,13 +157,13 @@ export function HomeRoute(): JSX.Element {
     const waiting: Row[] = [
       ...(inbox.data?.waiting ?? []).map((c): Row => ({
         key: `chg-${c.number}`, tone: 'warn', to: '/changes/$number', params: { number: c.number }, name: c.number,
-        what: `${c.title} · ${kindWord(c.kind)}`, meta: c.createdBy.name, title: `Started by ${c.createdBy.name}`,
+        what: `${c.title} · ${kindWord(c.kind)}`, meta: authorLabel(c.createdBy.name, details), title: `Started by ${authorLabel(c.createdBy.name, details)}`,
       })),
       ...(inbox.data?.versions ?? []).map((v): Row => {
         const link = recordLink(v.record);
         return {
           key: `ver-${v.record}-${v.rev}`, tone: 'warn', to: (link?.to ?? '/') as LinkProps['to'], ...(link === undefined ? {} : { params: link.params }),
-          name: v.partNumber ?? v.label, what: `${v.revLabel} submitted for release${v.comment === undefined ? '' : ` · ${v.comment}`}`, meta: v.by, title: `Submitted ${localDateTime(v.at, true)} by ${v.by}`,
+          name: v.partNumber ?? v.label, what: `${v.revLabel} submitted for release${v.comment === undefined ? '' : ` · ${v.comment}`}`, meta: authorLabel(v.by, details), title: `Submitted ${localDateTime(v.at, true)} by ${authorLabel(v.by, details)}`,
         };
       }),
     ];
@@ -179,8 +185,6 @@ export function HomeRoute(): JSX.Element {
     if (setup.data !== undefined && !setup.data.domains.some((d) => d.enabled)) {
       firstSteps.push({ key: 'domain', tone: 'neutral', to: '/extensions', search: { tab: 'installed' }, name: 'Parts', what: 'Enable a domain module, or add your first part' });
     }
-    if (firstSteps.length > 0) out.push({ id: 'setup', title: 'First steps', rows: firstSteps });
-
 
     const pnOf = new Map((list.data?.entries ?? []).map((e) => [e.id, e.partNumber.pn] as const));
     const errors = (home.data?.designs ?? []).map((d): Row => {
@@ -230,34 +234,74 @@ export function HomeRoute(): JSX.Element {
     }
 
     const short = (inventory.data?.reservations ?? []).filter((r) => shortLines(r) > 0).map((r): Row => ({
-      key: r.id, tone: 'warn', to: '/inventory', search: { tab: 'reservations' },
+      key: r.id, tone: 'warn', to: '/inventory', search: { tab: 'purchasing', reservation: r.id },
       name: inventory.data?.labels[`designs:${r.design}`] ?? names.design(r.design) ?? 'Design',
       what: `× ${r.buildQty}${r.label === undefined ? '' : ` ${r.label}`} · ${shortLines(r)} of ${plural(r.lines.length, 'line')} short`,
-      meta: ago(r.createdAt, new Date(now)), title: `Reserved ${localDateTime(r.createdAt, true)} by ${r.createdBy}`,
+      meta: ago(r.createdAt, new Date(now)), title: `Reserved ${localDateTime(r.createdAt, true)} by ${authorLabel(r.createdBy, details)}`,
     }));
-    if (short.length > 0) out.push(cap({ id: 'stock', title: 'Short for open builds', rows: short }, '/inventory', { tab: 'reservations' }));
+    if (short.length > 0) out.push(cap({ id: 'stock', title: 'Short for open builds', rows: short }, '/inventory', { tab: 'purchasing' }));
 
-    const failed = recentFailures(jobs.data?.jobs ?? [], now).map((j): Row => ({
-      key: j.id, tone: 'err', to: '/jobs', search: { job: j.id }, name: describeJob(j, { ...names, importer: () => undefined }),
-      what: j.error ?? `${kindLabel(j.kind)} failed`, meta: ago(j.createdAt, new Date(now)), title: j.error,
-    }));
+    const failed = recentFailures(jobs.data?.jobs ?? [], now).map((j): Row => {
+      const description = describeJob(j, { ...names, importer: () => undefined });
+      const error = integrationLabel(j.error ?? `${kindLabel(j.kind)} failed`, details);
+      return {
+        key: j.id, tone: 'err', to: '/jobs', search: { job: j.id },
+        // Preserve literal filenames and record names used for these jobs.
+        name: ['import', 'board-outputs', 'firmware-compile', 'enclosure-generate', 'print-prepare'].includes(j.kind) ? description : integrationLabel(description, details),
+        what: error, meta: ago(j.createdAt, new Date(now)), title: error,
+      };
+    });
     if (failed.length > 0) out.push(cap({ id: 'jobs', title: 'Failed jobs', rows: failed }, '/jobs'));
 
     const others = othersChanges(history.data?.entries ?? [], studio.me?.email, now).map((e): Row => ({
-      key: e.id, tone: 'neutral', to: '/history', name: e.by.name, what: historySummary(e, names), meta: ago(e.at, new Date(now)), title: localDateTime(e.at, true),
+      key: e.id, tone: 'neutral', to: '/history', name: authorLabel(e.by.name, details), what: historySummary(e, names, details), meta: ago(e.at, new Date(now)), title: localDateTime(e.at, true),
     }));
     if (others.length > 0) out.push(cap({ id: 'others', title: 'Changed by others', rows: others }, '/history'));
-    return out;
-  }, [inbox.data, home.data, list.data, report, inventory.data, jobs.data, history.data, branding.data, setup.data, pnFile.data, studio.me?.email, names]);
+    if (!readOnly && firstSteps.length > 0) out.push({ id: 'setup', title: 'First steps', rows: firstSteps });
+    const order = ['waiting', 'errors', 'stock', 'jobs', 'unsaved', 'mine', 'release', 'boards', 'pn', 'others', 'setup'];
+    return out.sort((a, b) => order.indexOf(a.id) - order.indexOf(b.id));
+  }, [details, readOnly, inbox.data, home.data, list.data, report, inventory.data, jobs.data, history.data, branding.data, setup.data, pnFile.data, studio.me?.email, names]);
 
-  const loading = home.isPending || list.isPending;
+  const sources: [string, UseQueryResult, boolean?][] = [
+    ['Design checks', home], ['Cables', list, list.data?.offline], ['Inventory', inventory],
+    ['Jobs', jobs], ['History', history], ['Changes', inbox], ['Library', library, !library.data?.live],
+    ['Part numbers', numbers, !numbers.data?.live],
+  ];
+  if (!readOnly) sources.push(['Branding', branding], ['Setup', setup], ['Numbering', pnFile]);
+  const failed = sources.filter(([, query, offline]) => query.isError || query.isPaused || (offline && !query.isPending && !query.isFetching));
+  const loading = sources.some(([, query]) => !query.isPaused && (query.isPending || query.isFetching));
+  const complete = !loading && failed.length === 0;
+  // The oldest successful response is the last time all sections are known to cover.
+  const asOf = complete ? Math.min(...sources.map(([, query]) => query.dataUpdatedAt)) : undefined;
+  const [lastRefresh, setLastRefresh] = useState<number>();
+  useEffect(() => { if (asOf !== undefined) setLastRefresh(asOf); }, [asOf]);
   const count = groups.filter((g) => g.id !== 'others' && g.id !== 'mine').reduce((n, g) => n + g.rows.length + (g.more?.count ?? 0), 0);
   return (
     <Page testId="home">
-      <RouteHeader title="Home" help={false} count={loading ? undefined : count === 0 ? 'nothing to do' : `${count} to do`} />
+      <RouteHeader title="Home" help={false} secondary={
+        <nav className="flex flex-wrap gap-3 text-xs" aria-label="Workshop">
+          <Link className="cs-link" to="/cables">Designs</Link>
+          <Link className="cs-link" to="/library">Parts</Link>
+          <Link className="cs-link" to="/inventory" search={{ tab: 'purchasing' }}>Purchasing</Link>
+          <Link className="cs-link" to="/inventory" search={{ tab: 'units' }}>Test queue</Link>
+        </nav>
+      } count={count > 0 ? `${count} to do` : complete ? 'nothing to do' : undefined} />
       <div className="min-h-0 flex-1 overflow-auto py-2" data-testid="home-worklist">
-        {groups.map((group) => <GroupView key={group.id} group={group} />)}
-        {!loading && groups.length === 0 ? <p className="px-4 py-3 text-sm text-faint">All clear.</p> : null}
+        <div role="status" className="flex flex-wrap items-center gap-2 px-4 text-xs text-faint">
+          {failed.length > 0 ? <>
+            <span>Unavailable · {failed.map(([label]) => label).join(', ')}</span>
+            <button type="button" className="cs-link" onClick={() => failed.forEach(([, query]) => void query.refetch())}>Retry</button>
+          </> : null}
+          {loading ? <span>Refreshing…</span> : null}
+          {lastRefresh !== undefined ? <span>Last full refresh · {localDateTime(new Date(lastRefresh).toISOString())}</span> : null}
+        </div>
+        {groups.map(group => group.id === 'others' || (group.id === 'setup' && list.data?.entries?.length) ? (
+          <details key={group.id} className="mb-2">
+            <summary className="cursor-pointer px-4 py-1 text-xs text-dim">{group.title} · {group.rows.length + (group.more?.count ?? 0)}</summary>
+            <GroupView group={group} />
+          </details>
+        ) : <GroupView key={group.id} group={group} />)}
+        {complete && groups.length === 0 ? <p className="px-4 py-3 text-sm text-faint">All clear.</p> : null}
       </div>
     </Page>
   );

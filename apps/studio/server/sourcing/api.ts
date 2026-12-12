@@ -16,6 +16,7 @@ import type { ApiResponse } from '../api.ts';
 import type { ShortageLine } from '../inventory/requirements.ts';
 import { ITEM_KINDS, InventoryError, itemKey, type Allowance, type ItemKind, type Lot } from '../inventory/types.ts';
 import { OFFER_ID, offerInput, type Offer, type OfferStore } from './offers.ts';
+import { previewSources, type PurchasingLine } from './purchasing.ts';
 import { livePricing } from './pricing.ts';
 import { sourcingOf, type PlanningTotal, type SourcingSummary } from './rollup.ts';
 
@@ -47,16 +48,17 @@ export async function handleOffers(method: string, id: string | undefined, query
 }
 
 /** The build view's optional sourcing: cost and waste for its shortage lines. Never fails a build: a broken offer store just leaves it out. */
-export async function buildSourcing(lines: readonly ShortageLine[], build: { buildQty: number; allowance: Allowance }, lotsByItem: ReadonlyMap<string, Lot[]>, offers: OfferStore | undefined, db: Db, today: string): Promise<SourcingSummary | undefined> {
+export async function buildSourcing(lines: readonly ShortageLine[], build: { buildQty: number; allowance: Allowance }, lotsByItem: ReadonlyMap<string, Lot[]>, offers: OfferStore | undefined, db: Db, today: string): Promise<{ sourcing?: SourcingSummary; sources: PurchasingLine[]; offersUnavailable?: boolean }> {
+  let offersUnavailable = false;
   let list: Offer[] = [];
   try {
     if (offers !== undefined) list = await offers.list(lines.map((l) => l.item));
   } catch {
-    list = [];
+    offersUnavailable = true;
   }
   const byItem = new Map<string, Offer[]>();
   for (const o of list) byItem.set(itemKey(o.item), [...(byItem.get(itemKey(o.item)) ?? []), o]);
-  return sourcingOf(lines, build, lotsByItem, byItem, db, today);
+  return { sourcing: sourcingOf(lines, build, lotsByItem, byItem, db, today), sources: previewSources(lines, byItem, today), offersUnavailable };
 }
 
 /**

@@ -190,3 +190,51 @@ describe('the electrical section (declared currents only)', () => {
     expect(spec.issues.map((i) => i.code)).toContain('conductor-ampacity');
   });
 });
+
+describe('bench instructions with incomplete or conflicting evidence', () => {
+  it('flags a disputed copper link even when both native nets are dead ends', () => {
+    const board = {
+      id: 'split-board', label: 'Split board', partNumber: 'TEST-1', revision: 'A', src: 'fixture',
+      terminals: [{ id: 'IN' }, { id: 'OUT' }], internalLinks: [{ from: 'IN', to: 'OUT' }],
+      netlist: { src: 'fixture', terminals: { IN: 'LEFT', OUT: 'RIGHT' }, parts: [] },
+    };
+    const design: CableDesign = {
+      ...loadDesign('de9-crossover'),
+      instances: { connectors: [{ id: 'j1', def: 'de9-male' }], segments: [], components: [], pcbas: [{ id: 'u1', def: board.id }], mechanical: [] },
+      joints: ['IN', 'OUT'].map((terminal, i) => ({ a: { instance: 'j1', terminal: String(i + 1) }, b: { instance: 'u1', terminal } })),
+    };
+    const spec = deriveTestSpec(design, { ...db, pcbas: [board] });
+    expect(spec.netChecks).toEqual([]);
+    expect(spec.pathChecks).toEqual([]);
+    expect(spec.boardTrace?.findings).toContainEqual(expect.objectContaining({ code: 'trace-declared-copper-split' }));
+    expect(spec.issues.some((i) => i.message.includes('IN–OUT') && i.message.includes('LEFT, RIGHT'))).toBe(true);
+    expect(testSpecToMarkdown(spec)).toContain('Unresolved');
+    expect(testSpecToHtml(spec)).not.toContain('meter beeps');
+  });
+
+  it.each([['first', 'last'], ['z', 'a']])('preserves the exposed ends of %s and %s through a resistor', async (left, right) => {
+    const { deriveContinuityExport } = await import('../src/exports/continuity.ts');
+    const design = structuredClone(loadDesign('dc-led-lead'));
+    design.instances.connectors = [];
+    design.instances.segments = [left, right].map((id) => ({ id, def: 'dc-2core-24awg', lengthMm: 100 }));
+    design.joints = [
+      { a: { instance: left, terminal: 'red', end: 'b' }, b: { instance: 'r1', terminal: 'a' } },
+      { a: { instance: right, terminal: 'red', end: 'a' }, b: { instance: 'r1', terminal: 'b' } },
+      { a: { instance: left, terminal: 'black', end: 'b' }, b: { instance: right, terminal: 'black', end: 'a' } },
+    ];
+    const spec = deriveTestSpec(design, db);
+    const check = path(spec, `${left}:red@a`, `${right}:red@b`);
+    expect(check.behaviour.ohms).toBe(150);
+    expect(check.from.text).toMatch(/end [AB]/);
+    const output = deriveContinuityExport(design, db);
+    expect(output.connections).toContainEqual(expect.objectContaining({ expect: 'resistance', ohms: 150 }));
+    expect(output.points.map((point) => point.id)).toEqual(expect.arrayContaining([`${left}.red@a`, `${right}.red@b`]));
+  });
+
+  it.each([['de9-crossover', 'w1:drain@b', 'j2:'], ['de9-terminal-board', 'w1:pair-2.b@b', 'u1:']] as const)('checks local insulation on %s', (id, key, target) => {
+    const cut = deriveTestSpec(loadDesign(id), db).openChecks.find((row) => row.key === key);
+    expect(cut?.expected).toContain('cutback and insulation');
+    expect(cut?.expected).toContain(target);
+    expect(cut?.expected).not.toContain('no continuity to anything');
+  });
+});

@@ -106,4 +106,13 @@ export async function runProductsFlow({ call, events }: ProductsFlowHooks): Prom
     ['splitters', 1],
   ]);
   expect(events().filter((e) => e === 'product.changed:splitters')).toHaveLength(1);
+  // Family ids can share a prefix and labels. Never borrow another family's warnings.
+  const current = await call('GET', '/api/products', undefined, OWNER);
+  const short = { id: 'lead', label: 'Lead', src: SRC, variants: [] };
+  const long = { ...short, id: 'lead-long', variants: [{ id: 'missing', design: 'missing-design' }] };
+  const overlap = await call('PUT', '/api/products', { products: [short, long] }, OWNER, { 'if-match': current.headers?.ETag ?? '' });
+  expect(overlap.status).toBe(200);
+  expect((await call('GET', '/api/products/lead', undefined, OWNER)).body.issues).toEqual([]);
+  expect((await call('GET', '/api/products/lead-long', undefined, OWNER)).body.issues).toContainEqual(expect.objectContaining({ code: 'product-variant-design' }));
+
 }

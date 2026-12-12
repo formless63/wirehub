@@ -6,7 +6,7 @@
 
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { IconCopy } from '@tabler/icons-react';
-import { Button, Callout, Checkbox, Chip, DataTable, Field, Input, NumberInput, SegmentedControl, Select, type DataColumn } from '@wirehub/editor-react';
+import { integrationLabel, useIntegrationDetails, Button, Callout, Checkbox, Chip, DataTable, Field, Input, NumberInput, SegmentedControl, Select, type DataColumn } from '@wirehub/editor-react';
 import { useState, type JSX } from 'react';
 import { toast } from 'sonner';
 
@@ -35,8 +35,8 @@ const LIFETIMES = [
 const SCOPES = [
   { id: 'catalog:write', label: 'Change the catalog', hint: 'catalog:write' },
   { id: 'imports', label: 'Write imported documents', hint: 'imports' },
-  { id: 'drafts:write', label: 'Draft work (agents)', hint: 'drafts:write: creates and edits designs and library items; never deletes, releases or publishes' },
-  { id: 'tools:run', label: 'Tool runs (agents)', hint: 'tools:run: starts board outputs, enclosure generation, firmware compiles, print slicing and device exports; changes no records' },
+  { id: 'drafts:write', label: 'Draft work', hint: 'drafts:write: creates and edits designs and library items; never deletes, releases or publishes' },
+  { id: 'tools:run', label: 'Tool runs', hint: 'tools:run: starts board outputs, enclosure generation, firmware compiles, print slicing and device exports; changes no records' },
   { id: 'imports:write', label: 'CAD publish', hint: 'imports:write: a CAD tool publishes reviewed revisions as library records (POST /api/imports/cad); nothing else' },
 ] as const;
 const stamp = (iso: string | null | undefined): string => (iso === null || iso === undefined ? '' : localDateTime(iso));
@@ -56,24 +56,29 @@ export function mcpConfig(kind: 'claude' | 'json', url: string, secret: string):
 
 /** A token just created: its secret (shown once), the MCP endpoint, and a client config to copy. */
 function CreatedToken({ secret }: { secret: string }): JSX.Element {
+  const details = useIntegrationDetails();
   const [kind, setKind] = useState<'claude' | 'json'>('claude');
   const url = `${window.location.origin}/api/mcp`;
   const config = mcpConfig(kind, url, secret);
   return (
     <Callout tone="ok" className="mx-4 mt-3" action={<Button size="xs" icon={<IconCopy size={12} aria-hidden />} onClick={() => copy(secret)}>Copy</Button>}>
       <span className="font-mono text-xs break-all" data-testid="token-secret">{secret}</span> <span className="text-dim">shown once</span>
-      <span className="mt-2 flex flex-wrap items-center gap-2 text-xs">
-        <span className="text-dim">MCP</span>
-        <code className="font-mono" data-testid="mcp-url">{url}</code>
-        <SegmentedControl aria-label="Client" value={kind} onValueChange={(v) => setKind(v as 'claude' | 'json')} options={[{ value: 'claude', label: 'Claude Code' }, { value: 'json', label: 'JSON' }]} />
-        <Button size="xs" variant="ghost" icon={<IconCopy size={12} aria-hidden />} onClick={() => copy(config)} data-testid="mcp-config-copy">Copy config</Button>
-      </span>
-      <pre className="m-0 mt-1 overflow-x-auto rounded border border-line bg-bg p-2 font-mono text-2xs" data-testid="mcp-config">{config}</pre>
+      {details ? (<>
+        <span className="mt-2 flex flex-wrap items-center gap-2 text-xs">
+          <span className="text-dim">MCP</span>
+          <code className="font-mono" data-testid="mcp-url">{url}</code>
+          <SegmentedControl aria-label="Client" value={kind} onValueChange={(v) => setKind(v as 'claude' | 'json')} options={[{ value: 'claude', label: 'Claude Code' }, { value: 'json', label: 'JSON' }]} />
+          <Button size="xs" variant="ghost" icon={<IconCopy size={12} aria-hidden />} onClick={() => copy(config)} data-testid="mcp-config-copy">Copy config</Button>
+        </span>
+        <pre className="m-0 mt-1 overflow-x-auto rounded border border-line bg-bg p-2 font-mono text-2xs" data-testid="mcp-config">{config}</pre>
+      </>) : null}
     </Callout>
   );
 }
 
 export function TokensPanel(): JSX.Element {
+  const details = useIntegrationDetails();
+  const tokenName = (t: TokenView) => integrationLabel(t.name, details);
   const client = useQueryClient();
   const list = useQuery({ queryKey: KEY, queryFn: async () => { const out = await request<{ tokens: TokenView[] }>('/api/account/tokens'); if (!out.ok) throw new Error(out.message); return out.value.tokens; }, retry: false });
   const [name, setName] = useState('');
@@ -97,12 +102,12 @@ export function TokensPanel(): JSX.Element {
   };
   const revoke = async (token: TokenView): Promise<void> => {
     const out = await request(`/api/account/tokens/${encodeURIComponent(token.id)}`, { method: 'DELETE' });
-    if (!out.ok) toast.error(out.message); else toast.success(`Revoked ${token.name}.`);
+    if (!out.ok) toast.error(out.message); else toast.success(`Revoked ${tokenName(token)}.`);
     void client.invalidateQueries({ queryKey: KEY });
   };
 
   const columns: DataColumn<TokenView>[] = [
-    { id: 'name', header: 'Name', fixed: true, width: 160, cell: (t) => <span className={revoked(t) ? 'text-faint line-through' : ''}>{t.name}</span> },
+    { id: 'name', header: 'Name', fixed: true, width: 160, cell: (t) => <span className={revoked(t) ? 'text-faint line-through' : ''}>{tokenName(t)}</span> },
     { id: 'token', header: 'Token', width: 150, cell: (t) => <span className="font-mono text-2xs text-dim">cst_{t.env}_{t.prefix}…</span> },
     { id: 'scopes', header: 'Scopes', width: 200, cell: (t) => <span className="flex flex-wrap gap-1">{t.scopes.map((s) => <Chip key={s} mono>{s}</Chip>)}</span> },
     { id: 'writes', header: 'Writes', width: 70, cell: (t) => (t.writeBudget === null || t.writeBudget === undefined ? <span className="text-faint" title="No write budget: writes are not capped or counted">no cap</span> : `${t.writesUsed ?? 0}/${t.writeBudget}`) },

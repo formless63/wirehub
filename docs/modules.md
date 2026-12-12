@@ -69,7 +69,7 @@ pack can ship:
 | shop work instructions (steps on the build sheet per phase) | **bench rules** | a pack's or the hub's `bench-rules.json` (below, "Bench work instructions") |
 | design rules ("a boot on every connector of family F", "power conductors at least 0.5 mm²") | **validation rules** | Settings, Validation rules; a pack's `validation-rules.json` (`docs/validation-rules.md`) |
 | another system told when something happens (an ERP, a chat channel) | **event webhooks**, and the API with a token | Settings, Webhooks (`docs/webhooks.md`) |
-| an AI agent drafting designs or library items | the **MCP endpoint** with a draft-work grant (a scoped, budgeted token) | Account, API tokens (`docs/mcp.md`) |
+| drafting designs or library items over the API | a scoped token with a write budget | Account, API tokens, Draft work |
 | your catalog: connectors, wires, signals, example cables | a **catalog pack** | `docs/catalog-store.md` |
 | the devices your cables connect, the parts a level change takes, connections never to make, how options rank | **device profiles, conditioning recipes, hazards, a ranking policy** | `/resolver`, Devices and recipes; a pack's `devices.json` … (`docs/resolver.md`) |
 | the organisation's name, logo, thresholds, approvals, alerts | **Settings** | `specs/runtime-settings.md` |

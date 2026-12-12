@@ -48,6 +48,41 @@ describe('release helpers', () => {
 });
 
 describe('<DocumentsPane release>', () => {
+  it('keeps the working draft separate from each saved drawing and test limit', async () => {
+    vi.useFakeTimers();
+    const release: DocumentRelease = {
+      revisions: [1, 2], showing: { kind: 'working', unreleased: true },
+      load: async rev => ({ design, db, drawing: { meta: { partNumber: `saved-${rev}` }, testDefaults: { isolationVolts: 100 * rev } } }),
+    };
+    const derive = vi.fn<Derive>(() => ({ html: '<body>sheet</body>' }));
+    const save = vi.fn(async () => ({ ok: true as const, value: {} }));
+    const drawings = {
+      load: async () => ({ ok: true as const, value: { meta: {}, testDefaults: { isolationVolts: 300 } } }),
+      save, savePhoto: save,
+    };
+    render(<DocumentsPane design={design} db={db} debounceMs={10} drawings={drawings} render={derive} release={release} />);
+    const tick = () => act(async () => { await vi.advanceTimersByTimeAsync(40); });
+    await tick();
+    fireEvent.click(screen.getByRole('button', { name: 'Continuity spec' }));
+    await tick();
+    expect(derive.mock.calls.at(-1)?.[3]?.testDefaults).toEqual({ isolationVolts: 200 });
+    choose('Revision to print', 'Working copy');
+    await tick();
+    const volts = () => screen.getByRole('spinbutton', { name: 'Isolation test voltage' }) as HTMLInputElement;
+    fireEvent.change(volts(), { target: { value: '450' } });
+    choose('Revision to print', 'Rev 1');
+    await tick();
+    await tick();
+    expect(derive.mock.calls.at(-1)?.[3]?.testDefaults).toEqual({ isolationVolts: 100 });
+    expect(derive.mock.calls.at(-1)?.[3]?.testParameters).toBeUndefined();
+    expect(volts().matches(':disabled')).toBe(true);
+    choose('Revision to print', 'Working copy');
+    await tick();
+    expect(volts().value).toBe('450');
+    expect(derive.mock.calls.at(-1)?.[3]?.testDefaults).toEqual({ isolationVolts: 300 });
+    expect(save).not.toHaveBeenCalled();
+  });
+
   it('prints the latest saved revision by default and the working copy as UNRELEASED', async () => {
     vi.useFakeTimers();
     const saved = { ...design, label: 'as released in Rev 2' };

@@ -24,7 +24,7 @@
 import { createHash } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 
-import { composeConnector, type CableDesign, type ConnectorBody, type ConnectorRecord, type Db, type Interface, type PcbaDefinition, type SignalTags, type WireDefinition } from '@wirehub/model';
+import { composeConnector, type CableDesign, type ConnectorBody, type ConnectorRecord, type Db, type DesignVersionFile, type Interface, type PcbaDefinition, type SignalTags, type WireDefinition } from '@wirehub/model';
 
 import type { WorkbenchDeps } from '../api.ts';
 import type { AssetMime, AssetSummary, AssetStore } from '../assets.ts';
@@ -40,7 +40,7 @@ import type { WireLibraryStore } from '../wire-library.ts';
 import { sortLinks, type ModelLink, type ModelLinkStore } from '../models/links.ts';
 import type { DepictionStore } from '../depictions.ts';
 import { isCatalogFilePath, isDocPath, type CatalogFileStore, type DocStore } from './doc-store.ts';
-import { StaleRecordError, type ChangeSet, type CommitResult, type DerivedKind, type RecordChange, type RecordKind } from './change-set.ts';
+import { CommitRefusedError, StaleRecordError, type ChangeSet, type CommitResult, type DerivedKind, type RecordChange, type RecordKind } from './change-set.ts';
 import { refuseAppendOnlyRewrites } from './append-only.ts';
 import { registerUnit } from './read-memo.ts';
 
@@ -71,6 +71,8 @@ async function snapshotDb(deps: WorkbenchDeps): Promise<Db> {
 
 export class UnitOfWork {
   readonly changes: RecordChange[] = [];
+  private readonly releases: RecordChange[] = [];
+  orderRelease?: NonNullable<ChangeSet['orderRelease']>;
   /** what this request read, record by record: the version its writes are conditional on */
   private readonly seen = new Map<string, string | null>();
   /** derived records a handler asked for explicitly (`TagStore.regenerate`) */
@@ -667,6 +669,10 @@ export class UnitOfWork {
         return [...revs].sort((a, b) => a - b);
       },
       read,
+      stageRelease: async (file) => {
+        await store.write(file);
+        this.releases.push(this.latest('design-version', file.designId + '/' + file.rev)!);
+      },
       write: async (file) => {
         await read(file.designId, file.rev);
         this.stage({ kind: 'design-version', key: `${file.designId}/${file.rev}`, op: 'put', value: clone(file) });
@@ -716,11 +722,34 @@ export class UnitOfWork {
 
   /* ------------------------------ commit ----------------------------- */
 
+  /** Archive only after every item has passed preflight. A preview never reaches commit.
+   * Put the blob before the revision so a file-backed revision cannot point to absent bytes. */
+  private async archiveReleases(): Promise<void> {
+    if (this.releases.length === 0) return;
+    const store = this.base.versions;
+    if (!store?.writeArtwork || !store.readArtworkBlob) throw new CommitRefusedError(503, 'Release requires package storage.', 'Nothing was released. Check the version store.');
+    const { issuedPackage } = await import('../repro/api.ts');
+    for (const record of this.releases) {
+      const file = record.value as DesignVersionFile;
+      try {
+        const { archived, bytes, blob } = await issuedPackage(this.deps, file);
+        const existing = await store.readArtworkBlob(file.designId, blob);
+        if (existing !== undefined && !Buffer.from(bytes).equals(existing)) throw new Error('Stored package differs from its digest');
+        this.changes.splice(this.changes.indexOf(record), 0, { kind: 'version-artwork', key: file.designId + '/' + blob, op: 'put', bytes });
+        record.value = archived;
+      } catch {
+        throw new CommitRefusedError(503, 'Could not archive ' + file.designId + ' Rev ' + file.rev + '.', 'Nothing was released. Check the stored revision inputs and package storage.');
+      }
+    }
+  }
+
   /** Commit what was staged, in one step. A no-op when nothing was. */
   async commit(context: ChangeSet['context']): Promise<CommitResult> {
-    if (this.changes.length === 0 && this.derive.size === 0) return { applied: 0, derived: [] };
+    if (this.changes.length === 0 && this.derive.size === 0 && this.orderRelease === undefined) return { applied: 0, derived: [] };
     const set: ChangeSet = { changes: this.changes, context };
+    if (this.orderRelease !== undefined) set.orderRelease = this.orderRelease;
     await refuseAppendOnlyRewrites(this.base, this.changes);
+    await this.archiveReleases();
     // a backend that commits in its own transaction (Postgres) brings `commit`; the file stores apply through themselves
     const result = this.base.commit !== undefined ? await this.base.commit(set, this.derive) : await commitChangeSet(this.base, set, this.derive);
     // what follows a commit (a model build to queue) never fails the request that made it
@@ -941,6 +970,11 @@ export function derivedFor(changes: readonly RecordChange[]): DerivedKind[] {
  * for). The caller holds the write lock.
  */
 export async function commitChangeSet(base: WorkbenchDeps, set: ChangeSet, extra: ReadonlySet<DerivedKind> = new Set()): Promise<CommitResult> {
+  if (set.orderRelease !== undefined) {
+    if (base.changes?.atomicRelease === undefined) throw new CommitRefusedError(503, 'This backend cannot release change orders atomically.', 'Use a writable hub.');
+    const { orderRelease, ...catalog } = set;
+    return base.changes.atomicRelease(orderRelease, () => commitChangeSet(base, catalog, extra));
+  }
   for (const change of set.changes) {
     if (change.expect === undefined) continue;
     const now = await currentVersion(base, change);

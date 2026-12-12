@@ -1,19 +1,26 @@
 # CAD publish
 
-A CAD system — a board, case or overmold editor such as CouchCAD — sends the hub the **manifest
+A CAD system — a board, case or overmold editor — sends the hub the **manifest
 of a saved, reviewed revision**, and the hub creates or updates the library records it names and
 attaches their files, in one request. The hub stays generic: any source system that speaks this
 contract can publish.
 
-A publish **never releases, deletes or buys anything**. It creates or updates working library
-records (a new board starts as Draft, `lifecycle: 'draft'`) and keeps the files. A person saves revisions and
-releases them in the hub, as for any other record (`docs/revisions.md`).
+A publish updates **only the working library** and keeps the files. Every new board, wire stock,
+mechanical part, shell and mold starts in Draft (`lifecycle: 'draft'`). Neither the manifest nor a
+board importer can set its release state. A person saves and releases revisions separately in
+the hub ([Revisions](revisions.md)). Placement, reservations and purchasing are separate actions.
+
+An update or adoption preserves the record's lifecycle and any saved or released revisions.
+Older records with neither `lifecycle` nor legacy `status` still display Released by the catalog's
+historical default. That label alone does not prove a revision was released. Check the record's
+revision history. Publishing again does not reclassify it.
 
 ## The route
 
 ```
 POST /api/imports/cad            publish
-POST /api/imports/cad?dryRun=1   the same answer, nothing written
+POST /api/imports/cad?dryRun=1   preview, nothing written
+GET  /api/imports/cad/receipts/:id   accepted source revision and file manifest
 ```
 
 The body is one JSON manifest (below) of at most **34 MiB** (the hub's model-upload limit),
@@ -28,13 +35,104 @@ answers `403 The token lacks scope catalog:write.` A `catalog:write` token may p
 viewer's token cannot. A token lives at most 90 days; the source system keeps it with its own
 encrypted credentials and never prints it.
 
+## Guarded publishing
+
+New clients can use the existing `wirehub.cad-publish/1` schema with `guarded: true` on the
+manifest. The [synthetic manifest](../apps/studio/test/fixtures/cad/publish.json) includes a
+shell, its millimetre profile and a mold drawing. The source system is responsible for exporting
+one saved selection. The hub cannot inspect variants that the source did not send.
+
+1. Set each item's `variant` to its stable saved variant id (same character set as `key`).
+   Keep the same project and item key when updating it. Use a different key for another variant.
+   If the source has a monotonic revision counter, send it as `source.sequence` (nonnegative
+   safe integer). The stable snapshot identifier belongs in `source.revision`. Two successive
+   snapshots can both display `revisionLabel: "A"`.
+2. POST the manifest with `?dryRun=1`. Review each item's `source` (including the saved revision,
+   variant and file hashes), `record.url`, `previous`, `changes`, `binding`, `impact`, `notes` and
+   `needs`. The file list omits inline data. A preview can request missing bytes. Their geometry
+   can only be checked once the bytes arrive. Preview skips model conversion.
+3. For each planned write, copy the response item's `expected` into the **same** request item.
+   Add any needed file data and POST without the query. The token binds the selected payload,
+   resolved destination and pair, working definition, linked model and any profile being replaced.
+   A changed selection or destination needs a fresh preview. A stale fit is refused. Fetch the
+   latest fit context, check the part and save the corrected variant. With `?profile=cad` use
+   `fitContext.profile: "cad"` and the context's `handoff.fitSha256` (see [fit context](fit-context.md)).
+4. Inspect `status` and every item, even for HTTP 200. `planned` is a successful preview,
+   `done` includes at least one write, `unchanged` means only replays, `partial` means some items
+   were refused and `refused` means all were refused. Fix the named items and preview again.
+   Keep both halves of a mold pair in the request. An accepted half can be replayed safely.
+5. Store `receipt.url` from each accepted item. GET that relative URL with read scope for its
+   `wirehub.cad-receipt/1` document, which includes `source.publishedAt`, the accepted project,
+   item, variant, revision, file names, roles, lengths and SHA-256 hashes, and the working record
+   link. The receipt stays the same after later publishes. The working Library page may change.
+   An unknown receipt returns 404. A preview of a new write creates no receipt.
+
+Repeating an accepted payload returns `unchanged` and its original receipt without replacing
+manual edits. `workingChanged: true` flags a difference from the accepted working state.
+Changing file transfer order, omitting bytes already held or interchanging the two mold
+spellings preserves identity. A guarded edit of the same snapshot needs a new revision id.
+Once an item has a sequence, updates must supply a greater one. Without a counter, the hub can
+recognize a superseded snapshot it previously accepted. It cannot order two unseen opaque ids
+and never sorts display labels to guess. These checks apply independently to each item.
+
+Guarded item errors include missing variants, duplicate keys or destinations, unsupported
+kinds, a mismatched model, and both `mold` and `mould` blocks on the same item. Pick `modelRole`
+(`step`, `stl`, `glb`) when supplying multiple models. A profile accompanying a model requires
+`profileModelSha256` equal to that selected file's SHA-256. The hub checks path extents, anchors
+and units, and rejects a projected span larger than the STL's diagonal. The source still owns
+the projection and its accuracy. Format checks cannot certify fit or manufacturability.
+
+Clients omitting `guarded` can continue to publish without a preview, variant or sequence.
+They keep the original manifest-level validation and stale-fit warning. A receipt identifies a
+working Library update only. It never places the part, releases a revision, reserves stock or
+creates a purchase.
+
+### Example client exchange
+
+Start with the [offline fit document](../apps/studio/test/fixtures/cad/fit-context.json)
+and [publish fixture](../apps/studio/test/fixtures/cad/publish.json). The fit fixture describes
+a cable end, so use the shell item for that target. For a breakout mold, request a fresh
+`breakout:<id>` context from the intended saved design. A client adopting guarded publishing
+needs to preserve the selected variant and saved snapshot across preview and send, attach
+the matching file hashes and fit fingerprint, and retain each receipt URL. A source with
+multiple candidates must ask the operator to select one before exporting. The existing
+one-step client can continue using the original manifest while it adds these fields.
+
+Here is a shortened preview for the fixture's mold. Angle brackets stand for full SHA-256 values.
+
+```json
+{
+  "dryRun": true, "status": "planned",
+  "items": [{
+    "key": "outer", "action": "created", "expected": "<preview-token>",
+    "changes": ["create record", "file:drawing", "mold"],
+    "record": { "kind": "mechanicals", "id": "synthetic-outer", "url": "/library/hardware/synthetic-outer" }
+  }]
+}
+```
+
+Copy `expected` into the original `outer` item. A successful send returns
+`items[0].receipt.url`. GET that path to read the original acceptance, shown here in part.
+
+```json
+{
+  "schema": "wirehub.cad-receipt/1", "action": "created",
+  "receipt": { "id": "<receipt-id>", "url": "/api/imports/cad/receipts/<receipt-id>" },
+  "source": {
+    "system": "synthetic-cad", "project": "fixture", "item": "outer", "variant": "round",
+    "revision": "snapshot-z", "revisionLabel": "A", "sequence": 7,
+    "files": [{ "role": "drawing", "name": "outer.pdf", "bytes": 35, "sha256": "2bcd87dc871dd0d393fae89611a1b048b0a5dde55b1e809a84e5cb47a216522d" }]
+  }
+}
+```
+
 ## The manifest, `wirehub.cad-publish/1`
 
 ```json
 {
   "schema": "wirehub.cad-publish/1",
   "source": {
-    "system": "couchcad",
+    "system": "cad",
     "project": "pair-adapter",
     "revision": "7f3c2a1e",
     "revisionLabel": "Rev3",
@@ -117,8 +215,7 @@ A `shell`, `mechanical` or `mold` item may send its side view, which the drawing
 sheet** draws in proportion with the other parts (`specs/assembly-art.md`). It is kept as the hub's
 own drawing art under the record's id (`profiles[<id>]`, a document of its own named from `data/drawing-art.json`, Settings ›
 Documents), its `src` the publish's citation, and a later publish replaces it. A publish the hub
-already has (same revision, same files) is skipped, profile and all: send a profile change with a
-new revision.
+already has is skipped, profile and all. Send a profile change with a new revision.
 
 ```json
 "profile": {
@@ -234,7 +331,7 @@ be in the design's latest saved revision, or the item is refused. The record kee
 
 **Publishing never places a part.** The design itself is not edited: putting the part in its slot
 (a breakout's `mould` instance, a shell at a cable end) stays a person's edit in the design. A
-"Design in CouchCAD" action on the slot will do that later; until then the binding says which slot
+"Design in CAD" action on the slot will do that later; until then the binding says which slot
 the part was made for and whether it still fits, and nothing more.
 
 ### File transfer
@@ -256,15 +353,15 @@ file's role, name, sha256 and size:
 
 ```json
 "cadSource": {
-  "system": "couchcad", "project": "pair-adapter", "item": "main-board",
+  "system": "cad", "project": "pair-adapter", "item": "main-board",
   "revision": "7f3c2a1e", "revisionLabel": "Rev3", "url": "https://…", "reviewedBy": "A. Reviewer",
   "publishedAt": "2026-11-02T10:00:00.000Z",
   "files": [{ "role": "kicad_pcb", "name": "pair-adapter.kicad_pcb", "sha256": "…", "bytes": 182311 }]
 }
 ```
 
-- **The same revision with the same files** (and the same `fitContext`) again is `unchanged`:
-  nothing is written, and no bytes are needed.
+- **An exact replay** is `unchanged`. Nothing is written and the hub reuses the bytes it holds.
+  Earlier records without a receipt retain the legacy comparison by revision, files and binding.
 - **A new revision** updates the record through the paths a person's update takes. A board goes
   through its importer's *update from a new file*: its terminals, links and netlist are replaced
   from the file; its name, part number, status and each kept terminal's role, signal and label stay.
@@ -286,7 +383,7 @@ nothing; the others still go in.
 {
   "schema": "wirehub.cad-publish/1",
   "dryRun": false,
-  "source": { "system": "couchcad", "project": "pair-adapter", "revision": "7f3c2a1e", "revisionLabel": "Rev3" },
+  "source": { "system": "cad", "project": "pair-adapter", "revision": "7f3c2a1e", "revisionLabel": "Rev3" },
   "items": [
     { "key": "main-board", "kind": "pcba", "action": "updated",
       "record": { "kind": "pcbas", "id": "pair-adapter", "url": "/library/boards/pair-adapter" },
@@ -316,3 +413,27 @@ file or model the hub cannot read.
 
 A published record's page says **Published from &lt;system&gt; &lt;revisionLabel&gt;**, linked to
 `source.url`, under its name. Editing the record in the Library keeps `cadSource`.
+
+## Contract checks
+
+Run from the repository root with installed dependencies. The file tests use a disposable copy
+of the starter catalog. The database test needs `WIREHUB_TEST_PG_URL` pointing to the disposable
+test service described in [Contributing](../CONTRIBUTING.md). It creates its own isolated database.
+
+```sh
+pnpm --filter studio exec vitest run --maxWorkers=2 test/cad-publish.server.test.ts test/cad-geometry.server.test.ts test/mold-spelling.server.test.ts test/fit-context.server.test.ts
+pnpm --filter studio exec vitest run --maxWorkers=2 test/pg/cad-publish.server.test.ts
+```
+
+To run only the saved-fit round trip from `apps/studio`, use
+
+```sh
+node_modules/.bin/vitest run --maxWorkers=2 test/cad-publish.server.test.ts -t 'round-trips a CAD fit fingerprint'
+```
+
+It reads a new CAD fit context, previews and publishes a mold, reads back the accepted fit,
+then changes a cable leg and saves again. The pending update must be refused and the original
+receipt must still be readable.
+
+The shared example is `apps/studio/test/fixtures/cad/publish.json`. Both stores commit the
+receipt and the working definition in the same item change set. No live publish is required.

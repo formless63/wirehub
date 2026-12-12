@@ -19,11 +19,14 @@ import { createHash } from 'node:crypto';
 import { isDesignId } from '@wirehub/catalog';
 import {
   buildFitContext,
+  cadFitDocument,
+  type CadFitDocument,
   fitContextCanonical,
   fitContextChanges,
   fitTargetText,
   FitTargetMissing,
   parseFitTarget,
+  stableJson,
   type CadFitBinding,
   type CadSource,
   type Db,
@@ -68,16 +71,18 @@ export function fitContextSha(context: Parameters<typeof fitContextCanonical>[0]
 }
 
 /** The library's model links as a resolver: each record's model by content, and its exact source file when the hub keeps one. */
-async function modelResolver(deps: WorkbenchDeps, db: Db): Promise<FitModelResolver> {
-  const links = new Map<string, ModelLink>(((await deps.modelLinks?.list()) ?? []).map((l) => [l.record, l]));
+function modelResolver(links: Map<string, ModelLink>, db: Db): FitModelResolver {
   return (collection, id) => {
     const link = links.get(`${collection}/${id}`);
     if (link === undefined) return null;
     if (link.parametric !== undefined) return { url: null, asset: link.asset, sha256: null, format: 'parametric', sourceKind: link.sourceKind, parametric: link.parametric };
     const record = (db[collection] ?? []).find((r) => r.id === id) as { cadSource?: CadSource } | undefined;
-    const published = record?.cadSource?.files.find((f) => f.role === 'step') ?? record?.cadSource?.files.find((f) => f.role === 'stl' || f.role === 'glb');
+    const cad = record?.cadSource;
+    const published = cad?.modelRole === undefined
+      ? cad?.files.find((f) => f.role === 'step') ?? cad?.files.find((f) => f.role === 'stl' || f.role === 'glb')
+      : cad.files.find((f) => f.role === cad.modelRole);
     const source: FitModel['source'] =
-      link.original !== undefined
+      cad?.modelRole === undefined && link.original !== undefined
         ? { url: `/api/blobs/${link.original.asset}`, sha256: link.original.asset, format: 'stl' }
         : published !== undefined
           ? { url: `/api/blobs/${published.sha256}`, sha256: published.sha256, format: published.role }
@@ -106,18 +111,38 @@ async function withBuiltModelHashes(deps: WorkbenchDeps, body: FitContextBody): 
 }
 
 /** The fit context of `target` at saved revision `rev`; an answer when the revision cannot be read; throws `FitTargetMissing`. */
-export async function fitContextAt(deps: WorkbenchDeps, id: string, target: FitTarget, rev: number): Promise<FitContext | ApiResponse> {
+interface FitSnapshot {
+  context: FitContext;
+  cad: () => CadFitDocument;
+}
+
+async function snapshotAt(deps: WorkbenchDeps, id: string, target: FitTarget, rev: number): Promise<FitSnapshot | ApiResponse> {
   const loaded = await loadRevision(deps, id, rev);
   if ('status' in loaded) return loaded;
   const hub = (runtimeEnv(deps)['WIREHUB_PUBLIC_URL'] ?? '').trim().replace(/\/+$/, '');
+  const links = new Map(((await deps.modelLinks?.list()) ?? []).map((l) => [l.record, l]));
   const body = buildFitContext(loaded.design, loaded.db, target, {
     revision: rev,
     savedAt: loaded.version!.savedAt,
     hub: hub === '' ? null : hub,
-    modelOf: await modelResolver(deps, loaded.db),
+    modelOf: modelResolver(links, loaded.db),
   });
   await withBuiltModelHashes(deps, body);
-  return { ...body, sha256: fitContextSha(body) };
+  const context = { ...body, sha256: fitContextSha(body) };
+  let document: CadFitDocument | undefined;
+  return {
+    context,
+    cad: () => document ??= cadFitDocument(
+      context, loaded.design, loaded.db, loaded.version!.definitions,
+      (text) => createHash('sha256').update(text).digest('hex'),
+      (record) => links.get(record)?.frame,
+    ),
+  };
+}
+
+export async function fitContextAt(deps: WorkbenchDeps, id: string, target: FitTarget, rev: number): Promise<FitContext | ApiResponse> {
+  const snapshot = await snapshotAt(deps, id, target, rev);
+  return 'status' in snapshot ? snapshot : snapshot.context;
 }
 
 /** The design's latest saved revision, or undefined when it has none. */
@@ -128,6 +153,10 @@ async function latestOf(deps: WorkbenchDeps, id: string): Promise<number | undef
 
 /** `GET /api/designs/:id/fit-context`. */
 async function getFitContext(deps: WorkbenchDeps, id: string, query: URLSearchParams): Promise<ApiResponse> {
+  const profile = query.get('profile');
+  const against = query.get('against');
+  if (profile !== null && profile !== 'cad') return fail(400, 'Unknown fit profile. Use profile=cad or omit it for the original response.');
+  if (against !== null && (profile !== 'cad' || !SHA.test(against))) return fail(400, 'Use profile=cad and against=<handoff.fitSha256> (64 lowercase hex characters).');
   const targetText = query.get('target');
   const target = parseFitTarget(targetText);
   if (target === undefined) return fail(400, targetText === null ? 'Say which slot: ?target=…' : `'${targetText}' is not a slot of a design.`, 'target is breakout:<breakout id>, end:<segment id>@<a|b> or shell:<mechanical instance id>.');
@@ -140,10 +169,23 @@ async function getFitContext(deps: WorkbenchDeps, id: string, query: URLSearchPa
   const rev = await resolveRevision(deps, id, revText);
   if (typeof rev !== 'number') return { ...rev, body: { ...(rev.body as Record<string, unknown>), hint: revHint } };
   try {
-    const context = await fitContextAt(deps, id, target, rev);
-    if ('status' in context) return context;
+    const snapshot = await snapshotAt(deps, id, target, rev);
+    if ('status' in snapshot) return snapshot;
+    const document = profile === 'cad' ? snapshot.cad() : undefined;
+    if (against !== null && document !== undefined && against !== document.handoff.fitSha256) {
+      return { status: 409, body: {
+        error: 'The slot has changed. Read the context without against to review it.',
+        slot: { id: document.handoff.slot.id, state: 'changed' }, revision: rev, expected: against, current: document.handoff.fitSha256,
+      } };
+    }
+    const context = document ?? snapshot.context;
     return { status: 200, body: context, headers: { ETag: `"${context.sha256}"` } };
   } catch (error) {
+    if (error instanceof FitTargetMissing && profile === 'cad') {
+      return { status: 404, body: {
+        error: error.message, slot: { id: `${id}/${fitTargetText(target)}`, state: error.state }, revision: rev, current: null,
+      } };
+    }
     if (error instanceof FitTargetMissing) return fail(404, `Rev ${rev} of '${id}' has no slot ${fitTargetText(target)}: ${error.message}.`, 'GET /api/designs/:id lists its breakouts, segments and mechanical parts.');
     throw error;
   }
@@ -164,7 +206,7 @@ export type BindResult = { ok: true; binding: CadFitBinding; state: Exclude<Bind
  * `sha256` is looked up (the latest, the one named, then newest first). The latest's context hashing
  * to it is `current`, whatever revision the part was read from. Not found: bound, and stale.
  */
-export async function bindFitContext(deps: WorkbenchDeps, wanted: { design: string; target: string; sha256: string; revision?: number }): Promise<BindResult> {
+export async function bindFitContext(deps: WorkbenchDeps, wanted: Pick<CadFitBinding, 'design' | 'target' | 'sha256' | 'revision' | 'profile'>): Promise<BindResult> {
   const target = parseFitTarget(wanted.target)!;
   if (deps.versions === undefined) return { ok: false, reason: 'This hub does not keep saved revisions, so it cannot bind a part to a fit context.' };
   if (!(await deps.designs.has(wanted.design))) return { ok: false, reason: `There is no design called '${wanted.design}' to bind the part to.` };
@@ -174,24 +216,35 @@ export async function bindFitContext(deps: WorkbenchDeps, wanted: { design: stri
   // the latest first (the slot must be there), then the revision named, then newest first
   const order = [...new Set([latest, ...(wanted.revision !== undefined && all.includes(wanted.revision) ? [wanted.revision] : []), ...[...all].reverse().slice(0, MAX_REVISIONS_SEARCHED)])];
   // the hash covers the fit facts only, so several revisions can give it: the first in `order` is kept
+  let newest: FitSnapshot | undefined;
   for (const rev of order) {
-    let context: FitContext | ApiResponse;
+    let snapshot: FitSnapshot | ApiResponse;
     try {
-      context = await fitContextAt(deps, wanted.design, target, rev);
+      snapshot = await snapshotAt(deps, wanted.design, target, rev);
     } catch (error) {
       if (!(error instanceof FitTargetMissing)) throw error;
       if (rev === latest) return { ok: false, reason: `Rev ${latest} of '${wanted.design}' has no slot ${wanted.target} (${error.message}).` };
       continue;
     }
-    if ('status' in context || context.sha256 !== wanted.sha256) continue;
-    const binding: CadFitBinding = { design: wanted.design, target: fitTargetText(target), sha256: wanted.sha256, revision: rev };
-    return rev === latest
+    if ('status' in snapshot) {
+      if (rev === latest) return { ok: false, reason: 'Cannot read the latest fit context.' };
+      continue;
+    }
+    newest ??= snapshot;
+    // CAD readers may send their verified whole-document digest. Persist the stable fit
+    // fingerprint so a later save with unchanged requirements still matches.
+    const cad = wanted.profile === 'cad' || snapshot.context.sha256 !== wanted.sha256;
+    const sha256 = cad ? snapshot.cad().handoff.fitSha256 : snapshot.context.sha256;
+    if (sha256 !== wanted.sha256 && snapshot.cad().sha256 !== wanted.sha256) continue;
+    const binding: CadFitBinding = { design: wanted.design, target: fitTargetText(target), sha256, revision: rev, ...(cad ? { profile: 'cad' } : {}) };
+    const current = cad ? newest.cad().handoff.fitSha256 : newest.context.sha256;
+    return current === sha256
       ? { ok: true, binding, state: 'current', latest }
       : { ok: true, binding, state: 'stale', latest, note: `It was made against Rev ${rev} of ${wanted.design}; what it fits has changed since (Rev ${latest}): GET /api/designs/${wanted.design}/fit-bindings says what.` };
   }
   return {
     ok: true,
-    binding: { design: wanted.design, target: fitTargetText(target), sha256: wanted.sha256 },
+    binding: { design: wanted.design, target: fitTargetText(target), sha256: wanted.sha256, ...(wanted.profile === 'cad' ? { profile: 'cad' } : {}) },
     state: 'stale',
     latest,
     note: `No saved revision of ${wanted.design} gives that fit context now: the part is bound and shown as stale until it is republished or accepted.`,
@@ -202,6 +255,7 @@ export interface BindingStatus {
   record: { kind: BoundCollection; id: string; label: string; url: string };
   target: string;
   state: BindingState;
+  profile?: 'cad';
   /** the context the part counts as made for: the accepted one, else the one it was made against */
   sha256: string;
   /** the context of the latest saved revision now; null when that revision has no such slot */
@@ -222,12 +276,12 @@ const URL_KIND: Readonly<Record<BoundCollection, string>> = { pcbas: 'boards', m
 export async function fitBindings(deps: WorkbenchDeps, design: string): Promise<{ revision: number | null; bindings: BindingStatus[] }> {
   const db = await deps.loadDb();
   const latest = await latestOf(deps, design);
-  const contexts = new Map<string, Promise<FitContext | null>>();
-  const at = (target: string, rev: number): Promise<FitContext | null> => {
+  const contexts = new Map<string, Promise<FitSnapshot | null>>();
+  const at = (target: string, rev: number): Promise<FitSnapshot | null> => {
     const key = `${rev} ${target}`;
     let found = contexts.get(key);
     if (found === undefined) {
-      found = fitContextAt(deps, design, parseFitTarget(target)!, rev).then(
+      found = snapshotAt(deps, design, parseFitTarget(target)!, rev).then(
         (c) => ('status' in c ? null : c),
         (error: unknown) => {
           if (error instanceof FitTargetMissing) return null;
@@ -246,11 +300,19 @@ export async function fitBindings(deps: WorkbenchDeps, design: string): Promise<
       const sha256 = binding.accepted?.sha256 ?? binding.sha256;
       const madeAgainst = binding.accepted === undefined ? (binding.revision ?? null) : (binding.accepted.revision ?? null);
       const now = latest === undefined ? null : await at(binding.target, latest);
-      const state: BindingState = now === null ? 'missing' : now.sha256 === sha256 ? 'current' : 'stale';
+      const hash = (s: FitSnapshot) => binding.profile === 'cad' ? s.cad().handoff.fitSha256 : s.context.sha256;
+      const state: BindingState = now === null ? 'missing' : hash(now) === sha256 ? 'current' : 'stale';
       let changed: string[] | undefined;
       if (state === 'stale' && now !== null && madeAgainst !== null) {
         const then = await at(binding.target, madeAgainst);
-        if (then !== null && then.sha256 === sha256) changed = fitContextChanges(then, now);
+        if (then !== null && hash(then) === sha256) {
+          changed = fitContextChanges(then.context, now.context);
+          if (binding.profile === 'cad') {
+            for (const section of ['interfaces', 'requirements'] as const) {
+              if (stableJson(then.cad().handoff[section]) !== stableJson(now.cad().handoff[section])) changed.push(section);
+            }
+          }
+        }
       }
       const cad = record.cadSource!;
       bindings.push({
@@ -258,7 +320,8 @@ export async function fitBindings(deps: WorkbenchDeps, design: string): Promise<
         target: binding.target,
         state,
         sha256,
-        current: now?.sha256 ?? null,
+        ...(binding.profile === 'cad' ? { profile: 'cad' } : {}),
+        current: now === null ? null : hash(now),
         revision: latest ?? null,
         madeAgainst,
         ...(changed === undefined ? {} : { changed }),

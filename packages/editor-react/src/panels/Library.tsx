@@ -89,6 +89,7 @@ import {
   kitWithoutPart,
   blankDraftOf,
   changedTags,
+  tagsOfDraft,
   countLabel,
   draftFieldIssues,
   draftIssues,
@@ -100,7 +101,7 @@ import {
 import { factColumns, libraryColumns, libraryRows, type LibraryTableContext } from '../library-table.ts';
 import { LibraryTable } from './LibraryTable.tsx';
 import { Tab, TabList, Tabs } from '../ui/Tabs.tsx';
-import { asFindings, Button, Dialog, Field, FindingsChip, Input, Menu, notify, Section, type Finding } from '../ui/index.ts';
+import { asFindings, Button, ConfirmDialog, Dialog, Field, FindingsChip, Input, Menu, notify, Section, type Finding } from '../ui/index.ts';
 import { CadSourceLine, PropertiesGrid, RecordHead, SourceBlock, VendorDocsBlock, WhereUsed, type DesignFacts, type RecordAction } from './RecordOverview.tsx';
 import {
   LIBRARY_PANE_DEFAULT,
@@ -210,6 +211,8 @@ export interface LibraryProps {
   /** the host is told about every selection change — a click, a save, a
    * delete, closing the detail — so it can keep the URL in sync */
   onSelectId?: (id: string | undefined) => void;
+  /** Includes child forms reporting through the host edit session. */
+  hasUnsavedEdits?: boolean;
   /** a design in the usage chip's popover was picked — opening it is the host's business */
   onOpenDesign?: (id: string) => void;
   /**
@@ -598,6 +601,14 @@ export function Library(props: LibraryProps): JSX.Element {
   /** the record as stored — the Revert target and the dirty baseline */
   const [baseline, setBaseline] = useState<DefinitionRecord | undefined>(undefined);
   const [usage, setUsage] = useState<DefinitionUsage | undefined>(undefined);
+  // A quick second selection can finish loading ahead of the first one.
+  const usageRequest = useRef(0);
+  const loadUsage = async (target: LibraryKind, id: string): Promise<void> => {
+    const request = ++usageRequest.current;
+    setUsage(undefined);
+    const outcome = await definitions?.usage(target, id);
+    if (request === usageRequest.current && outcome?.ok) setUsage(outcome.value);
+  };
   const [busy, setBusy] = useState(false);
   const [problem, setProblem] = useState<LifecycleProblem | undefined>(undefined);
   const [status, setStatus] = useState<string | undefined>(undefined);
@@ -706,6 +717,13 @@ export function Library(props: LibraryProps): JSX.Element {
     };
   }, [wireAdapter, kind]);
 
+  const [discardAction, setDiscardAction] = useState<(() => void) | undefined>();
+  const replaceDraft = (action: () => void): void => {
+    if (busy) return;
+    if (dirty || journeyDirty || props.hasUnsavedEdits) setDiscardAction(() => action);
+    else action();
+  };
+
   const changeKind = (next: LibraryKind): void => {
     if (props.kind === undefined) setUncontrolledKind(next);
     onKindChange?.(next);
@@ -772,6 +790,7 @@ export function Library(props: LibraryProps): JSX.Element {
   const oldRevisions = rows.filter((row) => row.old).length;
   const tableRows = useMemo(() => (showOld ? rows : rows.filter((row) => !row.old)), [rows, showOld]);
   const openRow = rows.find((row) => mode.kind === 'edit' && row.id === mode.id);
+  const [singleMatch, setSingleMatch] = useState<string>();
   const onTableCount = useCallback((shown: number, total: number) => setTableCount({ shown, total }), []);
 
   const close = (opts: { keepUrl?: boolean } = {}): void => {
@@ -803,7 +822,6 @@ export function Library(props: LibraryProps): JSX.Element {
     setProblem(undefined);
     setStatus(undefined);
     setConfirming(false);
-    setUsage(undefined);
     setDetailTab('definition');
     setEditing(false);
     // another record opens on its Overview (a host that keeps the tab in the URL clears it with the id)
@@ -812,18 +830,17 @@ export function Library(props: LibraryProps): JSX.Element {
       setDefinitionSeen(false);
       setRevView(undefined);
     }
-    if (definitions !== undefined) {
-      void definitions.usage(kind, id).then((outcome) => {
-        if (outcome.ok) setUsage(outcome.value);
-      });
-    }
+    void loadUsage(kind, id);
   };
 
   /** A list click: opens the record and tells the host, so a host that keeps
    * selection in the URL (`/library/$kind/$id`) can follow along. */
   const selectRecord = (id: string): void => {
-    openRecord(id);
-    onSelectId?.(id);
+    if (mode.kind === 'edit' && mode.id === id) return;
+    replaceDraft(() => {
+      openRecord(id);
+      onSelectId?.(id);
+    });
   };
 
   // A host-driven selection (a deep link, or the URL changing under this
@@ -859,12 +876,14 @@ export function Library(props: LibraryProps): JSX.Element {
       selectRecord(id);
       return;
     }
-    changeKind(target);
-    close({ keepUrl: true });
-    setPendingOpen(id);
+    replaceDraft(() => {
+      changeKind(target);
+      close({ keepUrl: true });
+      setPendingOpen(id);
+    });
   };
 
-  const openNew = (start?: { body?: string; interface?: string; variantOf?: ConnectorDefinition; type?: string }): void => {
+  const openNew = (start?: { body?: string; interface?: string; variantOf?: ConnectorDefinition; type?: string }): void => replaceDraft(() => {
     setJourneyStart(start);
     setWireNew(kind === 'wires' && wireAdapter !== undefined ? blankRecipe() : undefined);
     setWireTab('builder');
@@ -883,7 +902,7 @@ export function Library(props: LibraryProps): JSX.Element {
     // a not-yet-saved record has no id to put in the URL — `run()` follows
     // up with the real one the moment the host accepts the create
     if (props.selectedId !== undefined) onSelectId?.(undefined);
-  };
+  });
 
   // the host asked for a new item of a type (the palette's "New item…"): once per request
   const newItemToken = useRef<number | undefined>(undefined);
@@ -896,7 +915,7 @@ export function Library(props: LibraryProps): JSX.Element {
   }, [props.newItem, kind]);
 
   /** Duplicate: a new record starting as a copy of the open one (id `…-copy`). */
-  const openDuplicate = (): void => {
+  const openDuplicate = (): void => replaceDraft(() => {
     if (baseline === undefined) return;
     const taken = new Set([...list.records, ...(list.generated ?? [])].map((record) => record.id));
     let id = `${baseline.id}-copy`;
@@ -912,7 +931,7 @@ export function Library(props: LibraryProps): JSX.Element {
     setConfirming(false);
     setDetailTab('definition');
     onSelectId?.(undefined);
-  };
+  });
 
   /*
    * The record page's tabs: the same set in the same order on every kind; one with nothing to show
@@ -995,8 +1014,7 @@ export function Library(props: LibraryProps): JSX.Element {
       // list click would
       if (props.selectedId !== saved.id) onSelectId?.(saved.id);
       if (definitions !== undefined && refreshed.records.some((r) => r.id === saved.id)) {
-        const outcome = await definitions.usage(kind, saved.id);
-        if (outcome.ok) setUsage(outcome.value);
+        await loadUsage(kind, saved.id);
       }
     } finally {
       setBusy(false);
@@ -1088,6 +1106,17 @@ export function Library(props: LibraryProps): JSX.Element {
     const record = result.change.record;
     const outcome = await vocabAdapter.saveTags({ ...send, id: record.id } as RecordTags);
     if (!outcome.ok) {
+      // A successful write advanced the record version, even though its tags failed.
+      // Keep the user's whole tag table in the form, separate from the saved table.
+      if (creating || recordDirty) {
+        const mine = tagsOfDraft(draft!);
+        const retryTags = mine === undefined ? tags : withSavedTags(tags, { ...mine, id: record.id }, mine.tags);
+        setBaseline(record);
+        setMode({ kind: 'edit', id: record.id });
+        setDraft(draftOfRecord(kind, record, retryTags));
+        props.onDefinitionsChange?.(result.change);
+        void refresh(kind);
+      }
       return {
         ok: false,
         problem: {
@@ -1384,7 +1413,7 @@ export function Library(props: LibraryProps): JSX.Element {
             onLibrary={setWireLib}
             onFindings={setWireLines}
             {...(props.modelCover === undefined ? {} : { cover: props.modelCover })}
-            onClose={() => close()}
+            onClose={() => replaceDraft(() => close())}
             onSaved={() => undefined}
           />
         ) : unformable && isWire && baseline !== undefined ? (
@@ -1468,13 +1497,9 @@ export function Library(props: LibraryProps): JSX.Element {
           setMode({ kind: 'edit', id: record.id });
           if (props.selectedId !== record.id) onSelectId?.(record.id);
           void refresh('connectors');
-          if (definitions !== undefined) {
-            void definitions.usage('connectors', record.id).then((outcome) => {
-              if (outcome.ok) setUsage(outcome.value);
-            });
-          }
+          void loadUsage('connectors', record.id);
         }}
-        onClose={() => close()}
+        onClose={() => replaceDraft(() => close())}
         onDelete={() => setConfirming(true)}
         onOpenConnector={(id) => selectRecord(id)}
         onDirtyChange={setJourneyDirty}
@@ -1601,7 +1626,7 @@ export function Library(props: LibraryProps): JSX.Element {
                 Revert
               </button>
             )}
-            <button type="button" disabled={busy} onClick={() => close()}>
+            <button type="button" disabled={busy} onClick={() => replaceDraft(() => close())}>
               {mode.kind === 'new' ? 'Cancel' : 'Close'}
             </button>
             {mode.kind === 'edit' && !readOnly ? (
@@ -1641,8 +1666,8 @@ export function Library(props: LibraryProps): JSX.Element {
       onFindings={setWireLines}
       {...(props.vendorDocuments === undefined ? {} : { documents: props.vendorDocuments })}
       {...(props.modelCover === undefined ? {} : { cover: props.modelCover })}
-      onClose={() => close()}
-      onDuplicate={(recipe) => {
+      onClose={() => replaceDraft(() => close())}
+      onDuplicate={(recipe) => replaceDraft(() => {
         const ids = new Set(takenIds);
         let id = `${recipe.id}-copy`;
         for (let n = 2; ids.has(id); n += 1) id = `${recipe.id}-copy-${n}`;
@@ -1651,7 +1676,7 @@ export function Library(props: LibraryProps): JSX.Element {
         setUsage(undefined);
         setMode({ kind: 'new' });
         onSelectId?.(undefined);
-      }}
+      })}
       onSaved={(recipe, wire, create) => {
         setWireLib((current) =>
           current === undefined
@@ -1885,17 +1910,30 @@ export function Library(props: LibraryProps): JSX.Element {
           ) : null}
     </>
   );
+  const searchBox = (
+    <input
+      className="cs-input"
+      type="search"
+      value={query}
+      aria-label={`search ${DEFINITION_LABELS[kind]}`}
+      placeholder={`Search ${DEFINITION_LABELS[kind].toLowerCase()}…`}
+      title="Press Enter to open a single match"
+      onChange={event => setQuery(event.target.value)}
+      onKeyDown={event => {
+        if (event.key !== 'Enter' || event.nativeEvent.isComposing || !query.trim() || !singleMatch || busy) return;
+        event.preventDefault();
+        if (comparePick) {
+          const id = singleMatch;
+          if (!comparePick.includes(id)) setComparePick([...comparePick.slice(-1), id]);
+          event.currentTarget.select();
+        } else selectRecord(singleMatch);
+      }}
+    />
+  );
   /* search and the list's actions: the table's toolbar while browsing */
   const listTools = (
     <>
-        <input
-          className="cs-input"
-          type="search"
-          value={query}
-          aria-label={`search ${DEFINITION_LABELS[kind]}`}
-          placeholder={`Search ${DEFINITION_LABELS[kind].toLowerCase()}…`}
-          onChange={(event) => setQuery(event.target.value)}
-        />
+        {searchBox}
         <div className="cs-library-actions">
           {props.viewOnly === true ? null : (
           <button
@@ -1931,14 +1969,7 @@ export function Library(props: LibraryProps): JSX.Element {
   /* beside a record the pane is narrow: search, New, "⋯" and the fold on one row */
   const compactTools = (
     <div className="cs-library-compact-bar">
-        <input
-          className="cs-input"
-          type="search"
-          value={query}
-          aria-label={`search ${DEFINITION_LABELS[kind]}`}
-          placeholder={`Search ${DEFINITION_LABELS[kind].toLowerCase()}…`}
-          onChange={(event) => setQuery(event.target.value)}
-        />
+        {searchBox}
       {props.viewOnly === true ? null : (
         <button
           type="button"
@@ -1985,6 +2016,11 @@ export function Library(props: LibraryProps): JSX.Element {
       className={classes('cs-library', mode.kind !== 'browse' && 'has-detail', mode.kind === 'browse' && 'is-browsing', pane.collapsed && mode.kind !== 'browse' && 'is-list-collapsed')}
       style={{ '--cs-library-list': `${pane.width}px` } as CSSProperties}
     >
+      <ConfirmDialog open={discardAction !== undefined} title="Discard unsaved Library edits?" confirmLabel="Discard and leave" cancelLabel="Stay" destructive
+        onCancel={() => setDiscardAction(undefined)}
+        onConfirm={() => { setDiscardAction(undefined); discardAction?.(); }}>
+        Leaving this record loses the edits you have not saved.
+      </ConfirmDialog>
       {pane.collapsed ? (
         <div className="cs-library-rail">
           <button
@@ -2012,10 +2048,10 @@ export function Library(props: LibraryProps): JSX.Element {
             items={[
               ...LIBRARY_KINDS.map((entry) => ({
                 label: DEFINITION_LABELS[entry],
-                onSelect: () => {
+                onSelect: () => replaceDraft(() => {
                   changeKind(entry);
                   close({ keepUrl: true });
-                },
+                }),
               })),
               ...(props.extraTabs ?? []).map((tab) => ({ label: tab.label, onSelect: tab.onSelect })),
             ]}
@@ -2101,6 +2137,7 @@ export function Library(props: LibraryProps): JSX.Element {
               ) : `Nothing here matches “${query}”. Clear the search or the filters to see all ${countLabel(kind, rows.length)}.`
             }
             onCount={onTableCount}
+            onSingleMatch={setSingleMatch}
             {...(mode.kind === 'browse' ? { lead: listTools } : {})}
           />
       </div>

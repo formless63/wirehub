@@ -35,7 +35,12 @@ describe('the docs site', () => {
     expect(GUIDE.length).toBeLessThanOrEqual(4);
     expect(GUIDE.map((g) => g.slug)).toEqual(['quick-start', 'first-design', 'concepts', 'self-hosting-essentials']);
     expect(REFERENCE.map((r) => r.slug)).toEqual(expect.arrayContaining(['modules', 'exports', 'resolver', 'products', 'revisions', 'part-numbers', 'validation-rules', 'webhooks', 'catalog-store', 'store-hosting', 'self-hosting']));
-    expect(pages.map(([p]) => p).sort()).toEqual(['index.html', ...GUIDE.map((g) => `${g.slug}/index.html`), ...PROCEDURES.map((g) => `${g.slug}/index.html`), ...OPERATIONS.map((g) => `${g.slug}/index.html`), ...REFERENCE.map((r) => `reference/${r.slug}/index.html`)].sort());
+    expect(pages.map(([p]) => p).sort()).toEqual(['index.html', 'integrations-and-agents/index.html', ...GUIDE.map((g) => `${g.slug}/index.html`), ...PROCEDURES.map((g) => `${g.slug}/index.html`), ...OPERATIONS.map((g) => `${g.slug}/index.html`), ...REFERENCE.map((r) => `reference/${r.slug}/index.html`)].sort());
+  });
+
+  it('keeps old integrations bookmarks working without listing a second page', () => {
+    expect(docs.get('integrations-and-agents/index.html')).toBe(docs.get('integrations/index.html'));
+    expect(problemWith('integrations-and-agents/#pair-a-business-system')).toBeUndefined();
   });
 
   it('is published inside the site, with the shared nav pointing at /docs/', () => {

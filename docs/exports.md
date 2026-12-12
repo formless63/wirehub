@@ -134,7 +134,7 @@ id in capitals in the `at` / `to` lines, and a **core label** (one per conductor
 prints an extra marker at both ends of the run (`core` column of the CSV). Cores nobody
 named get no marker; with nothing entered the labels are exactly the generated ones.
 
-Per-run label text typed in the inspector is not built yet (cs-5k1.20 stays open for it).
+The inspector does not yet support custom label text for each run.
 
 ## Continuity tester export and test parameters
 
@@ -264,7 +264,7 @@ installed, the hub's typeface and a jacket marking's own face included; it is si
 a transparent background at `scale` pixels per point (default 4, about 2100 px across) or `dpi`. `pdf`
 is one page the size of the picture, rasterised at `dpi` (default 600). `callouts=0` leaves off the
 labelled leaders and crops to the picture; supplied artwork is sent as it is. Files are named
-`<part number>-cutaway[-bare].<ext>`. Read access, as the spec sheet; MCP: `generate_cutaway`.
+`<part number>-cutaway[-bare].<ext>`. Read access, as the spec sheet.
 
 The drawn cutaway is made from the stock's construction: the jacket's angled cut with its wall, each
 overall screen or wrap stepped out of it (an overall foil as a thin metallic sleeve, called out as the

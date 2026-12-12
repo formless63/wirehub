@@ -53,7 +53,7 @@ export const GLOSSARY: readonly GlossaryEntry[] = [
   { id: 'unit', term: 'Unit', text: 'One made item with its own serial, and the tests recorded against it.', aka: ['serial'] },
   { id: 'batch', term: 'Batch', text: 'A written record of units made: the good and failed count, optional serials and a batch code, against a design revision or a printed part. Never changed afterwards.', aka: ['made'] },
   { id: 'planning-price', term: 'Planning price', text: 'What a part is expected to cost when it must be bought: the newest dated supplier offer, else the record\'s catalog price. Distinct from the stock cost typed on a received lot.', aka: ['price'] },
-  { id: 'agent-checkpoint', term: 'Agent checkpoint', text: 'All the change sets one API token made, reviewed together in History and undoable together in one new change set.', aka: ['agent'] },
+  { id: 'agent-checkpoint', term: 'Token checkpoint', text: 'All the change sets one API token made, reviewed together in History and undoable together in one new change set.', aka: ['token'] },
   { id: 'job', term: 'Job', text: 'Work the hub runs in the background: an import, a 3D model build, a native tool run. System jobs are the hub’s own housekeeping.' },
   { id: 'change-set', term: 'Change set', text: 'One save: every record it changed, who made it and when. History lists change sets and can restore a record from one.', aka: ['history', 'commit'] },
 ];

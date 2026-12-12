@@ -10,7 +10,12 @@ import { depictionsFromRoot } from '@wirehub/layout';
 import { findConnector, findWire } from '@wirehub/model';
 import { describe, expect, it } from 'vitest';
 
-import { cutawayFor, faceFor, registerDrawingArt, renderDrawingSheet, type FaceArt } from '../src/index.ts';
+import { cutawayFor, faceFor, registerDrawingArt, renderDrawingSheet, withSnapshotArt, type FaceArt, type ProfileArt } from '../src/index.ts';
+
+import {
+  registeredCutaway, registeredDepictions, registeredFace, registeredFaceIds,
+  registeredPlug, registeredPlugIds, registeredProfile, registeredTitleBlock,
+} from '../src/drawing/assets.ts';
 
 const db = loadDb();
 const art = depictionsFromRoot(fileURLToPath(new URL('../../catalog/depictions', import.meta.url)));
@@ -86,5 +91,63 @@ describe('the drawn cutaway', () => {
     const bare = cutawayFor(wire, 'drawn', { callouts: false });
     expect(bare.body).not.toContain('<text');
     expect(bare.picture?.height).toBeLessThan(bare.height);
+  });
+});
+
+describe('saved catalog drawing art', () => {
+  it('scopes all four sections including absent keys, leaving branding and depictions in place', () => {
+    const profile: ProfileArt = {
+      label: 'Shell', src: 'synthetic example', units: 'mm', view: 'side',
+      views: { side: { box: [0, 0, 5, 5], exit: [0, 1], fills: [], edges: 'M0 0H5V5Z' } },
+    };
+    const cutaway = { svg: '<svg/>', width: 12, height: 10 };
+    const off = registerDrawingArt({
+      faces: { live: stub }, plugs: { live: stub }, profiles: { live: profile }, cutaways: { live: cutaway },
+      titleBlock: { size: 'B' }, depictions: art,
+    });
+    const snapshot = { faces: { saved: stub }, plugs: { saved: stub }, profiles: { saved: profile }, cutaways: { saved: cutaway } };
+    try {
+      const result = withSnapshotArt(snapshot, () => {
+        expect(registeredFaceIds()).toEqual(['saved']);
+        expect(registeredPlugIds()).toEqual(['saved']);
+        expect(registeredFace('saved')).toEqual(stub);
+        expect(registeredPlug('saved')).toEqual(stub);
+        expect(registeredProfile('saved')).toEqual(profile);
+        expect(registeredCutaway('saved')).toEqual(cutaway);
+        for (const lookup of [registeredFace, registeredPlug, registeredProfile, registeredCutaway]) {
+          expect(lookup('live')).toBeUndefined();
+        }
+        expect(() => withSnapshotArt({}, () => {
+          expect(registeredFaceIds()).toEqual([]);
+          expect(registeredPlugIds()).toEqual([]);
+          expect(registeredProfile('saved')).toBeUndefined();
+          expect(registeredCutaway('live')).toBeUndefined();
+          expect(registeredTitleBlock().size).toBe('B');
+          expect(registeredDepictions()).toBeDefined();
+          throw new Error('render failed');
+        })).toThrow('render failed');
+        expect(() => withSnapshotArt({ faces: { broken: {} } }, () => null)).toThrow('broken');
+        expect(withSnapshotArt(undefined, () => registeredFace('live'))).toBe(stub);
+        return registeredFaceIds();
+      });
+      expect(result).toEqual(['saved']);
+      expect(registeredFaceIds()).toContain('live');
+      expect(registeredProfile('saved')).toBeUndefined();
+    } finally {
+      off();
+    }
+  });
+
+  it('renders the saved face even when the live face has since changed', () => {
+    const design = loadDesign('de9-terminal-board');
+    const snapshot = { faces: { 'de9-male': stub } };
+    const saved = withSnapshotArt(snapshot, () => renderDrawingSheet(design, db));
+    const live = registerDrawingArt({ faces: { 'de9-male': { ...stub, art: [] } } });
+    try {
+      expect(renderDrawingSheet(design, db)).not.toBe(saved);
+      expect(withSnapshotArt(snapshot, () => renderDrawingSheet(design, db))).toBe(saved);
+    } finally {
+      live();
+    }
   });
 });

@@ -51,8 +51,8 @@ on the product pages. A save refuses only ambiguous ids (`product-duplicate`, `p
 | `product-duplicate`, `product-bad-id`, `product-no-label`, `product-variant-duplicate` | error | ids |
 | `product-variant-design` | error | a variant names a design that does not exist |
 | `product-option-unknown` | error | a variant sets an axis or a value the family does not declare |
-| `product-variants-ambiguous` | warning | two variants of one family are the same design, length and options |
-| `product-design-shared` | warning | one design is a variant of two families |
+| `product-variants-ambiguous` | warning | two variants of one family have the same design or assembly, length and options |
+| `product-design-shared`, `product-assembly-shared` | warning | one design or assembly is a variant of two families |
 | `product-variant-pn` | warning | a variant's number is outside its family's pattern |
 | `product-pn-format` | warning | the numbering scheme objects to a number |
 | `product-variant-unreleased` | warning | a sold (active) variant's design has no released revision (`isReleased`: released with Release, or approved when approvals are on) |
@@ -123,13 +123,40 @@ sub-assembly `SUB` and filters by **Kind** (`?kind=subassembly`). Validation rul
 
 ## In the app
 
-- **Products** (`/products`, the rail): the families with their number, variants and problems,
-  **New product…**, and the **Lineup** tab with JSON and CSV downloads.
-- **A family's page** (`/products/<id>`): its variants with their designs, numbers, lengths, options,
-  released revisions, costs and routes; **Add a variant…** (pick a design, **Suggest** a number,
-  pick options), **Merge** other families in, **Split** variants off, and **Edit product…**.
-  Product and variant names, numbers, options, status and notes are ordinary fields. Internal
-  keys are assigned automatically; **Advanced: edit JSON** remains optional.
+Use **Products → Families** to find a family by name, alias, part number or design. Select
+a row for its checks, or open the product name to see every build. **Lineup** searches
+across families. Combine words such as `power black` to match an alias and an option,
+then filter by release state. **Include retired** brings older variants into the list.
+
+### From a variant to the bench
+
+Select the release label to see the design's saved documents. **Working** means there is
+no released revision. The design name always opens its working copy. For a generic
+assembly, the name opens its structure and the release label opens its revisions.
+
+For a design, choose **Open…** on the variant row.
+
+- **Plan build** opens the stock check for one unit of the selected variant. Check the
+  quantity and the version before reserving. Opening the plan makes no reservation.
+- **Documents** and **Package** belong to the design revision. A variant's catalog length
+  does not rewrite an issued drawing. The package is available for a saved revision.
+- **Design tests** shows units across variants of that design. **Variant units** narrows
+  the queue to the product and variant. Both use the displayed revision when released.
+- **Working copy**, **Compare versions** and **History** let you check or adjust the
+  design. Saving the working copy does not create a numbered version.
+
+### Edit or export several variants
+
+Choose **Add a variant…** to pick a design or assembly, **Suggest** a number and select
+options. Under **Edit product…**, use **Copy variant** to reuse a build with a fresh
+identity and blank number. Adjust lengths, names or options before saving the family.
+**Merge or split products** holds the regrouping actions.
+
+Check individual rows, Shift-click a range in display order or use **Select shown**.
+The CSV includes all selected rows, even those outside the current filter. The toolbar
+counts hidden selections. **Clear selection** to export just the visible matches.
+With **Integration details** enabled in your account, **Full JSON** downloads the
+entire lineup for the selected retirement setting.
 
 ## The API
 

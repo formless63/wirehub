@@ -11,6 +11,8 @@
  * asset the picker read them from, so nothing is written twice.
  */
 
+import { useIntegrationDetails } from '../integration-details.ts';
+import { sourceLabel } from './source-label.ts';
 import { useEffect, useMemo, useState, type JSX } from 'react';
 
 import {
@@ -30,6 +32,7 @@ export interface AssetPickerProps {
 }
 
 export function AssetPicker(props: AssetPickerProps): JSX.Element {
+  const details = useIntegrationDetails();
   const [query, setQuery] = useState('');
   const [state, setState] = useState<
     { kind: 'loading' } | { kind: 'error'; message: string } | { kind: 'ready'; assets: SharedAsset[] }
@@ -87,7 +90,7 @@ export function AssetPicker(props: AssetPickerProps): JSX.Element {
                   type="button"
                   className="cs-asset-item"
                   onClick={() => pick(asset)}
-                  title={`${asset.originalName} — ${asset.src}`}
+                  title={`${asset.originalName} — ${sourceLabel(asset.src, details)}`}
                 >
                   <img src={asset.dataUri} alt="" />
                   <span className="cs-asset-name">{asset.originalName}</span>

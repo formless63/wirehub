@@ -301,3 +301,17 @@ it('People moved under Settings', async () => {
   await waitFor(() => expect(router.state.location.pathname).toBe('/settings'));
   expect(router.state.location.search).toEqual({ section: 'people' });
 });
+
+it('guards router-driven changes between Library records before replacing the selection', async () => {
+  const router = createStudioRouter(createMemoryHistory({ initialEntries: ['/library/connectors/de9-male'] }));
+  render(<App router={router} />);
+  fireEvent.click(await screen.findByRole('button', { name: 'Edit library draft' }));
+  const select = () => void router.navigate({ to: '/library/$kind/$id', params: { kind: 'connectors', id: 'de9-female' } });
+  select();
+  fireEvent.click(within(await screen.findByTestId('confirm-dialog')).getByRole('button', { name: 'Stay' }));
+  await waitFor(() => expect(screen.queryByTestId('confirm-dialog')).toBeNull());
+  expect(screen.getByTestId('library-id').textContent).toBe('de9-male');
+  select();
+  fireEvent.click(await screen.findByTestId('confirm-dialog-ok'));
+  await waitFor(() => expect(screen.getByTestId('library-id').textContent).toBe('de9-female'));
+});

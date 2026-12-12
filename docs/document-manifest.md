@@ -78,6 +78,26 @@ one that is unlocked for an edit is a 409 (its documents can still change: lock 
   the design's current drawing details, and `drawingNote` says so. Nothing is back-filled: the
   hub cannot know which details such a revision went out with.
 
+## Saved manufacturing inputs
+
+New Studio saves keep two optional fields in the version file.
+
+- `definitions.drawingArt` holds the resolved catalog faces, plugs, side profiles and cutaways
+  associated with the design's parts, including body and mating-face alternatives. These are
+  separate from the depiction files listed in `depictions`. An empty object records a save
+  with no matching art. An absent field identifies an older snapshot, which continues to
+  render without catalog drawing art. Editing an unlocked revision preserves the art of
+  existing parts and captures available art for newly referenced parts.
+- `testCriteria` holds the effective test limits. Drawing overrides take precedence over
+  organization and built-in defaults. A change to a hub default can change the working
+  design's limits and enable a new save. The previous save still renders with the original
+  limits. Older snapshots without this field continue to use current defaults beneath any
+  saved drawing overrides.
+
+Reading a historical version never backfills these fields. Saving a version does not
+approve or release it. The document criteria describe what to test. They do not establish
+that a particular unit was tested under those limits.
+
 ## Stable renders: first render wins
 
 A revision's documents do not move once made. Each one is stored under a **render key** the first
@@ -89,7 +109,7 @@ renderKey = sha256(stableJson({ key: 'wirehub.render-key/1', cache: DOCUMENT_CAC
   label: <its label, only when it is not the plain `Rev <rev>`>,
   drawing: <the frozen drawing details' tag; for a `live` revision the sidecar's tag, without its
     revision field, with the photo's hash>,
-  branding: <the branding and documents settings' tag>, engineering: <the effective test defaults' tag>,
+  branding: <the branding and documents settings' tag>, engineering: <saved test criteria tag, or current defaults tag on older revisions>,
   approvalsOn, pdfEngine: 'browser' | 'none', modules: ['<id>@<version>', …] }))
 ```
 
@@ -172,3 +192,52 @@ Renders are derived data: never in `GET /api/export`.
 `version.*` events that name a revision carry `fetch.documents`, this manifest's URL
 (`docs/webhooks.md`). The design-version package (`GET /api/repro/designs/:id/:rev/package`,
 linked as `links.package`) holds the version file, its effective inputs and the text exports.
+
+For versions with captured manufacturing inputs, the portable package also includes
+`inputs/drawing-art.json` and `inputs/test-criteria.json` when captured, available
+content-addressed depiction files under `inputs/depictions/`, a referenced photo under
+`inputs/photos/` and the SVG drawing under `documents/drawing.svg`. The package manifest's
+`missing` list records unavailable or mismatched supporting files and failed document renders.
+The version file maps logical depiction names to their hashes.
+
+## Issued ZIPs and regenerated packages
+
+For a new release, open the version and select **Issued ZIP**. A direct release,
+an approval that releases a revision, and a change-order release all capture the same
+portable package. A preview, a working target or a refused order leaves no issued link.
+The package includes the following offline documents when available.
+
+- Drawing and labels in SVG, with label text in CSV
+- Build sheet, bill of materials and test specification in HTML
+- Parts, wire and cut lists in CSV
+- Continuity plan and criteria, mass and processes in JSON
+
+The archive captures the release record before adding its own hash, so the record
+inside the ZIP has no self-reference. The ZIP includes the effective inputs, saved
+artwork and available saved tool outputs. Older saves with no test limits retain the
+criteria in effect when issued. Check `manifest.json` for missing outputs and reasons.
+Run `python3 verify.py` in the extracted folder to check the individual files.
+
+For a quick check, open **Inputs** on the saved version or find the design under
+**Items** on a change order. **Regenerated sheets** links to **Build sheet**, **Cut list**,
+**Test plan** and **Labels** for that revision. Use **Issued ZIP** on the version for the
+exact files captured at release.
+
+The existing package URL serves the same bytes after a rename, a settings change or
+a working edit. Its response includes `X-WireHub-Package: issued` and
+`X-WireHub-SHA256`. Compare the hash of the entire ZIP with `archive.sha256`
+on the document manifest. `archive.size` is in bytes and `archive.missing` counts
+the unavailable entries. A missing or damaged issued ZIP returns 503. Restore the
+matching content-addressed file from backup. File backups must include each design's
+`_versions/<id>/artwork/` directory. PostgreSQL stores these ZIPs as record blobs,
+covered by catalog references and blob backups.
+
+Saved drafts and releases made before archiving still download on demand with
+`X-WireHub-Package: regenerated`. The version view labels older releases
+**Regenerated ZIP**. The separately available document URLs, including PDF renders,
+can reflect later branding, fonts or renderer changes. Their manifest's
+`packageHash` covers those current renders. It is independent of the issued ZIP hash.
+
+New drawing bills also list fitted non-mold hardware, including backshells and
+fasteners. Already released drawings keep their prior hardware rows. For purchasing,
+use the BOM, which accounts for items supplied preassembled.

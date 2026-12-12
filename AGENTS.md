@@ -34,6 +34,14 @@ branding, a numbering scheme) is a **module** (`docs/modules.md`), not base code
 
 ## Conventions
 
+- Keep imported work visible. Show integration names and automation details only to people
+  who opt in through personal settings. Use neutral labels by default, including in help and history.
+
+- Keep everyday engineering work fast and GUI-based. Use short labels and structured controls.
+  Keep agents, scripts, raw configuration and long explanations optional.
+- Allow working edits without a revision bump. Preserve the drawing's revision text and
+  distinguish changed content even when labels match. Keep release explicit.
+- Prioritize reliable part, design and revision management before adding work instructions.
 - TypeScript strict, ESM, packages export TS source (`main: ./src/index.ts`; `build` =
   `tsc --noEmit`). Dev deps pinned: typescript 7.0.2, vitest 4.1.11, @types/node 26.1.2.
   The server runs on Node's type stripping: no TS parameter properties, enums or

@@ -174,7 +174,10 @@ export function pgWorkbenchDeps(options: PgDepsOptions): WorkbenchDeps {
     },
     blob: async (asked) => {
       const sha = await replaced(asked);
-      const row = (await cache.get()).rows?.blobs.find((b) => b.sha256 === sha);
+      const rows = (await cache.get()).rows;
+      // Issued packages are downloaded through the version route, with integrity verification.
+      if (rows?.artwork.some((a) => a.name === sha + '.zip')) return undefined;
+      const row = rows?.blobs.find((b) => b.sha256 === sha);
       if (row === undefined || options.blobs === undefined) return undefined;
       const bytes = await options.blobs.get(blobObjectKey(cache.orgId, sha));
       return bytes === undefined ? undefined : { bytes: new Uint8Array(bytes), mediaType: row.mediaType };

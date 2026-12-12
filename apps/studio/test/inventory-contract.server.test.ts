@@ -90,3 +90,31 @@ describe('contract-made batches', () => {
     expect(batchRefusal({ method: 'POST', path: '/api/units/bat-0000000001.1/tests' })).toMatch(/does not ride in a batch/);
   });
 });
+
+it('reserves an exact prior revision or explicit draft and refuses changed or mismatched repeats', async () => {
+  const { loadDb, loadDesign } = await import('@wirehub/catalog');
+  const { createVersion } = await import('@wirehub/model');
+  const design = { ...loadDesign('de9-crossover'), id: 'synthetic-lead' };
+  const db = loadDb();
+  const file = (rev: number) => createVersion({ design, db, rev, at: '2020-01-01T00:00:00Z', by: 'tester', note: '' });
+  const saves = [file(1), file(2)];
+  const d = deps([1, 2]);
+  d.loadDb = () => db;
+  d.designs.read = async () => design;
+  d.versions!.read = async (_id, rev) => saves[rev - 1];
+  const batch = ((await receive(d, { units: 1, rev: 1 })).body as { batch: { id: string } }).batch;
+  const get = async () => (await handleInventoryRequest({ method: 'GET', path: '/api/inventory/builds/synthetic-lead?rev=1' }, d, user)).body as { previewHash: string };
+  const reserve = (body: object) => handleInventoryRequest({ method: 'POST', path: '/api/inventory/reservations', body: { design: design.id, ...body } }, d, user);
+  const repeat = { rev: 1, repeatBatch: batch.id, previewHash: (await get()).previewHash };
+  expect((await reserve(repeat)).body).toMatchObject({ reservation: { rev: 1 } });
+  expect((await reserve({ ...repeat, rev: 2 })).status).toBe(409);
+  saves[0]!.design.label = 'Edited in place';
+  expect((await reserve(repeat)).status).toBe(409);
+  saves[0]!.history.push({ action: 'edit', at: '2099-01-01T00:00:00Z', by: 'tester' });
+  expect((await reserve({ ...repeat, previewHash: (await get()).previewHash })).status).toBe(409);
+  expect((await reserve({ draft: true })).status).toBe(201);
+  expect((await d.inventory!.read(tx => tx.reservations({}))).map(r => r.rev).sort()).toEqual([1, undefined]);
+  const demand = await handleInventoryRequest({ method: 'GET', path: '/api/inventory/purchasing' }, d, user);
+  expect(demand.status).toBe(200);
+  expect((demand.body as { lines: unknown[] }).lines.length).toBeGreaterThan(0);
+});

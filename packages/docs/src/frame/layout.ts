@@ -313,15 +313,14 @@ export interface PrintedApproval {
  * The state word a printed sheet carries for what it prints — one rule for the
  * server render and the in-app preview. The working copy is UNRELEASED. Saving
  * does not certify (SPEC): a saved revision reads SAVED VERSION unless the
- * sheet names its own state. With release approvals on (`approvals` given),
- * only an approved revision is RELEASED, naming its approver; any other is
- * UNAPPROVED.
+ * sheet names its own state. A recorded release remains effective across policy changes.
  */
-export function printedState(target: 'working' | number, sheetStatus: string | undefined, approvals?: { approval?: PrintedApproval }, release?: { by: string; at: string }): string {
+export function printedState(target: 'working' | number, sheetStatus: string | undefined, approvals?: { approval?: PrintedApproval }, release?: { by: string; at: string; changeOrder?: string }): string {
   if (target === 'working') return 'UNRELEASED';
-  // approvals off: a recorded release prints RELEASED; any other saved version (and one saved before release was recorded) SAVED VERSION
+  const a = approvals?.approval;
+  if (release?.changeOrder !== undefined) return `RELEASED · ${release.changeOrder} · ${release.by} ${release.at.slice(0, 10)}`;
+  if (release !== undefined && approvals !== undefined && a?.state !== 'approved') return `RELEASED · ${release.by} ${release.at.slice(0, 10)}`;
   if (approvals === undefined) return sheetStatus ?? (release === undefined ? 'SAVED VERSION' : `RELEASED · ${release.by} ${release.at.slice(0, 10)}`);
-  const a = approvals.approval;
   return a?.state === 'approved' ? `RELEASED · approved by ${a.by} ${a.at.slice(0, 10)}` : `UNAPPROVED · ${a?.state === 'submitted' ? 'awaiting approval' : a?.state === 'rejected' ? 'rejected' : 'not approved'}`;
 }
 

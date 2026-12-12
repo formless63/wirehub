@@ -23,6 +23,8 @@ import type { ArtworkAdapter, ArtworkView } from '../artwork.ts';
 import { classes } from '../context.ts';
 import { Button, Field, FileDrop, Input, Select } from '../ui/index.ts';
 import { parametricModelFile } from '../parametric-model.ts';
+import { sourceLabel } from './source-label.ts';
+import { useIntegrationDetails } from '../integration-details.ts';
 import { isModelFileNameFor, modelAccept, MODEL_SOURCE_LABEL, type ModelCoverAdapter, type ModelCoverCamera, type ModelLinkView, type ModelsAdapter, type ModelSourceKind, type StoredModel } from '../models.ts';
 import { useEditLocked, useEditSession } from './edit-session.ts';
 import { useRecordRefresh } from '../record-refresh.ts';
@@ -95,6 +97,7 @@ function kb(bytes: number): string {
 }
 
 export function ModelPanel(props: ModelPanelProps): JSX.Element {
+  const details = useIntegrationDetails();
   const { kind, id, models, artwork } = props;
   const locked = useEditLocked();
   const session = useEditSession();
@@ -404,13 +407,13 @@ export function ModelPanel(props: ModelPanelProps): JSX.Element {
           </div>
         ) : null}
         {link ? (
-          <span className="cs-chip cs-model-source" title={link.src}>
+          <span className="cs-chip cs-model-source" title={sourceLabel(link.src, details)}>
             {MODEL_SOURCE_LABEL[link.sourceKind]}
             {link.revision === undefined ? '' : ` · ${link.revision}`}
             {link.built === false && (model === undefined || showingFallback) ? ' · not built yet' : ''}
           </span>
         ) : link === null && native !== undefined ? (
-          <span className="cs-chip cs-model-source" title={native.src}>{native.originalName} · native output</span>
+          <span className="cs-chip cs-model-source" title={sourceLabel(native.src, details)}>{native.originalName} · native output</span>
         ) : link === null ? (
           <span className="cs-model-none">No 3D model</span>
         ) : null}
@@ -432,7 +435,7 @@ export function ModelPanel(props: ModelPanelProps): JSX.Element {
         <span>{viewsError !== undefined ? 'Front artwork status unavailable' : viewsLoaded ? coverage.front : 'Front artwork loading'}</span>
         <span>{viewsError !== undefined ? 'Back artwork status unavailable' : viewsLoaded ? coverage.back : 'Back artwork loading'}</span>
         <span>{coverage.materials}</span>
-        <details><summary>Source and limitations</summary><p>{coverage.explanation}</p>{link?.src ? <p>{link.src}</p> : null}</details>
+        <details><summary>Source and limitations</summary><p>{coverage.explanation}</p>{link?.src ? <p>{sourceLabel(link.src, details)}</p> : null}</details>
       </div>
       {linkError === undefined && viewsError === undefined ? null : (
         <div className="cs-model-problem" role="alert">
@@ -473,7 +476,7 @@ export function ModelPanel(props: ModelPanelProps): JSX.Element {
               className="cs-model-status"
               role="status"
               data-testid="model-fallback"
-              title={`Showing this board's native model, ${link.fallback.originalName} (${link.fallback.src}). The linked model (${MODEL_SOURCE_LABEL[link.sourceKind]}) is not built on this hub${(link.missing ?? []).length > 0 ? ': its source files are not here.' : ' yet.'} The link is unchanged.`}
+              title={`Showing this board's native model, ${link.fallback.originalName} (${sourceLabel(link.fallback.src, details)}). The linked model (${MODEL_SOURCE_LABEL[link.sourceKind]}) is not built on this hub${(link.missing ?? []).length > 0 ? ': its source files are not here.' : ' yet.'} The link is unchanged.`}
             >
               {(link.missing ?? []).length > 0 ? 'Native model shown · linked model: source files missing' : <><span className="cs-model-spin" aria-hidden="true" /> Native model shown · linked model building…</>}
               <button type="button" className="cs-link" disabled={retrying} onClick={() => void retryModel()}>{retrying ? 'Retrying…' : 'Retry'}</button>
@@ -542,6 +545,7 @@ function AttachForm(
   const [outputs, setOutputs] = useState<StoredModel[]>([]);
   const [pick, setPick] = useState('');
   const [query, setQuery] = useState('');
+  const details = useIntegrationDetails();
   const [sourceKind, setSourceKind] = useState<ModelSourceKind>('uploaded');
   const [sourceCitation, setSourceCitation] = useState('');
   const [working, setWorking] = useState<string | undefined>(undefined);
@@ -561,7 +565,7 @@ function AttachForm(
     };
   }, [models, kind, id]);
 
-  const matches = (m: StoredModel): boolean => `${m.originalName} ${m.src}`.toLowerCase().includes(query.trim().toLowerCase());
+  const matches = (m: StoredModel): boolean => `${m.originalName} ${sourceLabel(m.src, details)}`.toLowerCase().includes(query.trim().toLowerCase());
   const shownOutputs = outputs.filter(matches);
   const shownModels = (stored ?? []).filter(matches);
 
@@ -600,8 +604,8 @@ function AttachForm(
   };
 
   const options = [
-    ...shownOutputs.map((m) => ({ value: `output:${m.id}`, name: m.originalName, note: `native output · ${kb(m.bytes)}`, title: m.src })),
-    ...shownModels.map((m) => ({ value: m.id, name: m.originalName, note: kb(m.bytes), title: m.src })),
+    ...shownOutputs.map((m) => ({ value: `output:${m.id}`, name: m.originalName, note: `native output · ${kb(m.bytes)}`, title: sourceLabel(m.src, details) })),
+    ...shownModels.map((m) => ({ value: m.id, name: m.originalName, note: kb(m.bytes), title: sourceLabel(m.src, details) })),
   ];
   return (
     <div className="cs-model-attach">

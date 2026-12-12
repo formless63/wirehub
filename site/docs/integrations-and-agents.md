@@ -1,9 +1,9 @@
 ---
-title: Integrations and agents
-summary: Keep a business system in step with the hub, and let an AI agent work through MCP under limits.
+title: Integrations
+summary: Keep a business system in step with the hub.
 ---
 
-# Integrations and agents
+# Integrations
 
 WireHub is the engineering record. Selling prices, store content, purchasing and accounting live in another system. That system **subscribes** to events, **pulls** what it needs with a read token, and writes back only what belongs to it.
 
@@ -60,12 +60,12 @@ Let an AI agent read the library and prepare work, with limits a person controls
 
 **Steps**
 
-1. **API tokens** (Account menu). For a bounded job tick **Draft work (agents)**, set a **Write budget** and a short **Expires after** (1 or 8 hours). For an agent that runs tools tick **Tool runs (agents)**, alone or with draft work. **Create token**; the secret is shown once with a command to copy.
+1. Enable **Integration details** in **My account** and open **API tokens** (Account menu). For a bounded job tick **Draft work**, set a **Write budget** and a short **Expires after** (1 or 8 hours). For an agent that runs tools tick **Tool runs**, alone or with draft work. **Create token**; the secret is shown once with a command to copy.
 2. Point the client at `https://<your hub>/api/mcp` with the header `Authorization: Bearer <token>`. For Claude Code: `claude mcp add --transport http wirehub https://<your hub>/api/mcp --header "Authorization: Bearer <token>"`.
 3. The agent calls `whoami` first: the person it acts as, role, scopes and remaining budget.
 4. It reads (`list_designs`, `search_library`, `get_design`, `get_library_item`, `list_items`, `get_structure`, `compare_structure`, `list_changes`, `get_change`), checks (`validate_design`), renders (`generate_document`, `generate_wire_spec`, `generate_cutaway`), writes (`create_design`, `update_design`, `save_library_item`, `apply_batch`), runs tools (`run_tool`, `get_tool_outputs`, `list_jobs`, `get_job`, `cancel_job`), explores combinations (`explore`, `explore_pick`) and publishes CAD (`publish_cad`).
 5. **Dry runs.** Every write tool takes `dryRun: true` and returns the would-be change set (per record before and after, a patch, a line diff). Nothing is written and no budget is spent. Agents should preview first.
-6. **Review.** Every committed write is a change set in **History**, attributed to the token's person. All of one token's change sets form an **agent checkpoint** (**History › Agent**): you review them together and undo them together in one new change set, unless someone else has changed one of those records since, in which case nothing is undone and the page names the record.
+6. **Review.** Every committed write is a change set in **History**, attributed to the token's person. All of one token's change sets form a **token checkpoint** (**History › Who**): you review them together and undo them together in one new change set, unless someone else has changed one of those records since, in which case nothing is undone and the page names the record.
 
 **What an agent may not do**
 

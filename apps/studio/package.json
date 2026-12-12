@@ -29,7 +29,7 @@
   "dependencies": {
     "@fontsource/ibm-plex-mono": "5.3.0",
     "@fontsource/ibm-plex-sans": "5.3.0",
-    "@hono/node-server": "2.1.5",
+    "@hono/node-server": "2.1.6",
     "@modelcontextprotocol/server": "2.3.1",
     "@resvg/resvg-js": "2.6.2",
     "@tabler/icons-react": "3.48.0",
@@ -61,7 +61,7 @@
     "better-auth": "1.7.14",
     "cmdk": "1.1.1",
     "fontkit": "2.0.4",
-    "hono": "4.13.14",
+    "hono": "4.13.16",
     "kysely": "0.29.6",
     "nodemailer": "10.1.7",
     "occt-import-js": "0.0.23",

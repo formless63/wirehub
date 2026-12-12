@@ -31,6 +31,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, u
 import { dirname, join } from 'node:path';
 
 import { dataPath, designVersionsDir, isDesignId } from '@wirehub/catalog';
+import { deriveBom, deriveLabels, deriveTestSpec, resolveTestParameters, type TestParameters } from '@wirehub/docs';
 import {
   artworkBlobName,
   canonicalVersionFile,
@@ -52,6 +53,7 @@ import {
   validateDesign,
   validateVersion,
   versionDb,
+  withAssemblies,
   versionArtwork,
   versionSummary,
   type ArtworkFiles,
@@ -89,7 +91,7 @@ import { writeFileAtomic } from './atomic-write.ts';
 import { recordWrite } from './write-journal.ts';
 import type { Awaitable } from './storage/change-set.ts';
 import type { DocStore } from './storage/doc-store.ts';
-import { approvalPolicy, changeControlRequired } from './settings.ts';
+import { approvalPolicy, changeControlRequired, effectiveTestDefaults } from './settings.ts';
 import { designReleases, directReleaseRefusal } from './releases.ts';
 export { designReleases, type DesignReleases } from './releases.ts';
 import { withDesignLibrary } from './assemblies.ts';
@@ -147,6 +149,8 @@ export interface VersionStore {
   revisions(id: string): Awaitable<number[]>;
   read(id: string, rev: number): Awaitable<DesignVersionFile | undefined>;
   write(file: DesignVersionFile): Awaitable<void>;
+  /** A unit of work defers the expensive ZIP until the whole request is ready to commit. */
+  stageRelease?(file: DesignVersionFile): Promise<void>;
   working(id: string): Awaitable<WorkingState>;
   setWorking(id: string, state: WorkingState): Awaitable<void>;
   drafts(id: string): Awaitable<DraftSummary[]>;
@@ -372,7 +376,10 @@ export function fileVersionStore(
         if (!BLOB_NAME.test(name)) continue;
         const path = join(target, name);
         // content-addressed: the name is the bytes' hash, so a blob already there is already right
-        if (existsSync(path)) continue;
+        if (existsSync(path)) {
+          if (name.endsWith('.zip') && !readFileSync(path).equals(blobs[name]!)) throw new Error('Stored package differs from its digest');
+          continue;
+        }
         mkdirSync(target, { recursive: true });
         writeFileAtomic(path, blobs[name] as Uint8Array);
       }
@@ -424,17 +431,13 @@ export function memoryVersionStore(depictionsDir?: string): VersionStore {
       return n;
     },
     removeDraft: (id, n) => void of(drafts, id).delete(n),
-    ...(depictionsDir === undefined
-      ? {}
-      : {
-          snapshotArtwork: (defIds: string[]) => snapshotDepictions(depictionsDir, defIds),
-          writeArtwork: (id: string, blobs: Record<string, Uint8Array>) => {
-            for (const [name, bytes] of Object.entries(blobs)) {
-              if (!of(artwork, id).has(name)) of(artwork, id).set(name, bytes);
-            }
-          },
-          readArtworkBlob: (id: string, blob: string) => artwork.get(id)?.get(blob),
-        }),
+    ...(depictionsDir === undefined ? {} : { snapshotArtwork: (defIds: string[]) => snapshotDepictions(depictionsDir, defIds) }),
+    writeArtwork: (id, blobs) => {
+      for (const [name, bytes] of Object.entries(blobs)) {
+        if (!of(artwork, id).has(name)) of(artwork, id).set(name, new Uint8Array(bytes));
+      }
+    },
+    readArtworkBlob: (id, blob) => artwork.get(id)?.get(blob)?.slice(),
     move: (from, to) => {
       for (const map of [versions, drafts, artwork] as Map<string, Map<unknown, unknown>>[]) {
         const inner = map.get(from);
@@ -460,6 +463,7 @@ export function memoryVersionStore(depictionsDir?: string): VersionStore {
  * ------------------------------------------------------------------ */
 
 export interface VersionDeps extends PinDeps {
+  testDefaults?: TestParameters;
   designs: DesignStore;
   loadDb: () => Awaitable<Db>;
   versions?: VersionStore;
@@ -590,6 +594,7 @@ export async function inputChanges(working: CableDesign, base: Pick<DesignVersio
     }
     for (const [k, d] of before) if (!after.has(k)) out.push(name(d));
   }
+  if (stableJson(base.definitions.drawingArt ?? {}) !== stableJson(now.drawingArt)) out.push('drawing art');
   // tags follow the records they tag: named only when nothing else says why they moved
   if (out.length === 0 && stableJson(base.definitions.tags ?? null) !== stableJson(now.tags ?? null)) out.push('signal tags');
   // the vocabulary entries it names (frozen since 2026-11; a version saved before keeps reading today's lists)
@@ -632,6 +637,10 @@ export async function workingStatus(deps: VersionDeps, id: string, working: Cabl
   }
   // drawing details frozen with the base: editing them is a change the next version captures
   if (!designChanged && base?.drawing !== undefined && options.inputs !== false && (await drawingChanged(deps, id, base.drawing, base.format === DESIGN_VERSION_FORMAT))) inputsChanged = [...inputsChanged, 'drawing details'];
+  if (!designChanged && base?.testCriteria !== undefined && options.inputs !== false) {
+    const effective = resolveTestParameters((await deps.drawings?.read(id))?.meta.test, await effectiveTestDefaults(deps));
+    if (stableJson(base.testCriteria) !== stableJson(effective)) inputsChanged.push('test criteria');
+  }
   const unreleased = designChanged || inputsChanged.length > 0;
   const releases = await designReleases(deps, store, id);
   const releasedRev = releases.releasedRev;
@@ -827,7 +836,8 @@ async function saveVersion(
   const device = await captureDevicePins(deps, draft.design, live);
   // the drawing details as they are now: its documents print these, not a later edit of the sidecar
   const frozenDrawing = drawing === undefined ? undefined : await freezeDrawing(deps, id, drawing);
-  const file = canonicalVersionFile({ ...draft, depictions: art.files, inputs, findings, ...(device === undefined ? {} : { device }), ...(frozenDrawing === undefined ? {} : { drawing: frozenDrawing }) });
+  const testCriteria = resolveTestParameters(drawing?.meta.test, await effectiveTestDefaults(deps));
+  const file = canonicalVersionFile({ ...draft, testCriteria, depictions: art.files, inputs, findings, ...(device === undefined ? {} : { device }), ...(frozenDrawing === undefined ? {} : { drawing: frozenDrawing }) });
   const issues = errors(versionIntegrityIssues(file));
   if (issues.length > 0) return versionRejected(id, rev, issues);
   await writeWithArtwork(store, file, art);
@@ -924,11 +934,43 @@ async function relock(deps: VersionDeps, store: VersionStore, file: DesignVersio
   return ok(next);
 }
 
+// These are workshop observations, separate from the acknowledgement policy above.
+// Use the same frozen BOM and meter plan as the printed sheets, without rendering any files.
+function manufacturingReview(file: DesignVersionFile, library: Db) {
+  const cuts: string[] = [];
+  const meter = new Set<string>();
+  const unavailable: string[] = [];
+  const db = withAssemblies(versionDb(file.definitions), library.assemblies ?? { working: [] });
+  const archive = file.release?.archive ?? file.approval?.archive;
+  if (archive?.missing) unavailable.push(archive.missing + ' entries missing from issued ZIP. See manifest.json.');
+  try {
+    const bom = deriveBom(file.design, db, { explode: true });
+    for (const line of bom.lines) {
+      if (line.category === 'wire' && (line.length === undefined || line.length.mm <= 0)) cuts.push(line.provenance.join(', ') || line.ref);
+    }
+    if (file.design.instances.segments.length > 0 && deriveLabels(file.design, db).length === 0) unavailable.push('No printable wire labels.');
+  } catch {
+    unavailable.push('Parts and cut checks unavailable.');
+  }
+  try {
+    const spec = deriveTestSpec(file.design, db);
+    for (const finding of spec.boardTrace?.findings ?? []) if (finding.kind === 'contradiction') meter.add(finding.message);
+    for (const issue of spec.issues) {
+      if (issue.code === 'probe-unresolved' || issue.code.startsWith('subassembly-') && issue.severity === 'error') meter.add(issue.message);
+    }
+    for (const violation of spec.violations) meter.add('Unexpected continuity · ' + violation.a.text + ' ↔ ' + violation.b.text);
+    if (spec.ports.length === 0) unavailable.push('No accessible test points.');
+  } catch {
+    unavailable.push('Meter checks unavailable.');
+  }
+  return { cuts, meter: [...meter], unavailable };
+}
+
 /** What the release boundary names: errors the version was saved with, and pins to unreleased placed designs. */
-async function releaseProblems(deps: VersionDeps, file: DesignVersionFile): Promise<Issue[]> {
+async function releaseProblems(deps: VersionDeps, file: DesignVersionFile, library?: Db): Promise<Issue[]> {
   const out: Issue[] = [...errors(file.findings ?? []), ...(await draftParts(deps, file))];
   if (!hasPins(file.design)) return out;
-  const live = await withDesignLibrary(deps, file.design, await deps.loadDb());
+  const live = library ?? await withDesignLibrary(deps, file.design, await deps.loadDb());
   for (const sub of file.design.instances.subassemblies ?? []) {
     if (sub.rev === undefined) continue;
     const version = live.assemblies?.versions?.find((v) => v.designId === sub.def && v.rev === sub.rev);
@@ -1002,6 +1044,18 @@ function mayApproveOwn(policy: { selfApproval?: boolean }, user: StudioUser): bo
   return policy.selfApproval ?? user.source === 'local';
 }
 
+async function writeRelease(deps: VersionDeps, store: VersionStore, file: DesignVersionFile): Promise<void> {
+  if (store.stageRelease !== undefined) return store.stageRelease(file);
+  // Direct store callers (without a unit of work) also write the content-addressed bytes first.
+  if (!store.writeArtwork || !store.readArtworkBlob) throw new Error('No storage for an issued package');
+  const { issuedPackage } = await import('./repro/api.ts');
+  const { archived, blob, bytes } = await issuedPackage(deps, file);
+  await store.writeArtwork(file.designId, { [blob]: bytes });
+  const stored = await store.readArtworkBlob(file.designId, blob);
+  if (stored === undefined || !Buffer.from(bytes).equals(stored)) throw new Error('Issued package verification failed');
+  await store.write(archived);
+}
+
 /**
  * Release a saved version (approvals off): one action by an owner or editor, the comment optional.
  * With approvals on, approving releases instead. Mark a working target: the same roles, no comment.
@@ -1038,8 +1092,8 @@ async function releaseStep(deps: VersionDeps, store: VersionStore, file: DesignV
   const label = nextReleaseLabel(releases.summaries, file.rev, releases.scheme, releases.approvalsOn, semverBump);
   const released = releaseVersion(file, at, user.name, label, ack.said, semverBump);
   // its sheets print the drawing's own revision in REV (`revCell`; releases made before keep the design label)
-  const next = { ...released, release: { ...released.release!, ...(change === undefined ? {} : { changeOrder: change.number }), revCell: 'drawing' as const, spelling: 'mold' as const, assembly: 'sheet' as const, layout: 'bands-8' as const } };
-  await store.write(next);
+  const next = { ...released, release: { ...released.release!, ...(change === undefined ? {} : { changeOrder: change.number }), revCell: 'drawing' as const, spelling: 'mold' as const, assembly: 'sheet' as const, layout: 'bands-8' as const, hardware: true as const } };
+  await writeRelease(deps, store, next);
   const after = await listing(deps, store, file.designId);
   const events: DomainEvent[] = [{ type: 'version.released', subject, summary: { rev: file.rev, label, ...(comment === '' ? {} : { comment }), by: user.name, approved: false, ...(change === undefined ? {} : { changeOrder: change.number }) } }];
   return { ...ok({ version: after.revisions.find((r) => r.rev === file.rev) ?? versionSummary(next), ...after }), events };
@@ -1102,8 +1156,9 @@ async function approvalStep(
         ? approveVersion(file, at, user.name, said, label === undefined ? undefined : { label, ...(semverBump === undefined ? {} : { bump: semverBump }) })
         : rejectVersion(file, at, user.name, said);
   // an approval that releases (format 3): its sheets print the drawing's own revision in REV (`revCell`)
-  if (step === 'approve' && next.release !== undefined) next.release = { ...next.release, revCell: 'drawing', spelling: 'mold', assembly: 'sheet', layout: 'bands-8' };
-  await store.write(next);
+  if (step === 'approve' && next.release !== undefined) next.release = { ...next.release, revCell: 'drawing', spelling: 'mold', assembly: 'sheet', layout: 'bands-8', hardware: true };
+  if (step === 'approve') await writeRelease(deps, store, next);
+  else await store.write(next);
   const after = await listing(deps, store, file.designId);
   const labelled = after.revisions.find((r) => r.rev === file.rev) ?? versionSummary(next);
   const subject = { kind: 'design', id: file.designId, label: file.design.label, rev: file.rev };
@@ -1274,7 +1329,13 @@ export async function handleVersionRequest(
     if (method !== 'GET') return fail(405, `${method} is not something this address accepts.`, 'It answers GET.');
     const captured = await versionInputs(deps, file);
     const inputs = await inputsStatus(deps, captured, file.definitions);
-    return ok({ rev: file.rev, capturedAt: captured.capturedAt, source: captured.source, inputs, findings: file.findings ?? [], stale: inputs.filter((i) => i.state !== 'same').length });
+    // Preview the same acknowledgement list as release, without submitting or approving.
+    const library = await withDesignLibrary(deps, file.design, await deps.loadDb());
+    const review = {
+      versionTag: versionTag(file), changeOrder: await changeControlRequired(deps.docs),
+      issues: await releaseProblems(deps, file, library), manufacturing: manufacturingReview(file, library),
+    };
+    return ok({ rev: file.rev, capturedAt: captured.capturedAt, source: captured.source, inputs, findings: file.findings ?? [], stale: inputs.filter((i) => i.state !== 'same').length, review });
   }
   if (method !== 'POST') return fail(405, `${method} is not something this address accepts.`, 'It answers POST.');
   // an unlock, a re-lock and an unlocked edit act on the revision the person was shown (If-Match: its versionTag)

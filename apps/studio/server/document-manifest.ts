@@ -19,7 +19,7 @@ import { stableJson, type DesignVersionFile } from '@wirehub/model';
 
 import type { ApiResponse } from './api.ts';
 import { sha256Hex } from './document-cache.ts';
-import { downloadName, loadRevision, releasedOf, renderContextOf, resolveRevision, serveRevision, type DocumentDeps, type DrawingDetails, type Loaded } from './documents.ts';
+import { documentRequest, downloadName, loadRevision, releasedOf, renderContextOf, resolveRevision, serveRevision, type DocumentDeps, type DrawingDetails, type Loaded } from './documents.ts';
 import { DOCUMENT_KIND_FORMATS, DOCUMENT_KINDS } from './render/index.ts';
 import { runtimeEnv } from './runtime-settings.ts';
 
@@ -59,7 +59,7 @@ export interface DocumentManifest {
   released: boolean;
   approval?: { state: string; at: string; by: string };
   /** its recorded release */
-  release?: { at: string; by: string; label: string };
+  release?: { at: string; by: string; label: string; changeOrder?: string };
   savedAt: string;
   versionEtag: string;
   /**
@@ -69,6 +69,8 @@ export interface DocumentManifest {
    */
   drawingDetails: DrawingDetails;
   drawingNote?: string;
+  /** Immutable ZIP digest, independent of the render list's packageHash. */
+  archive?: { sha256: string; size: number; missing: number };
   packageHash: string;
   documents: ManifestDocument[];
   unavailable: { name: string; reason: string }[];
@@ -109,6 +111,7 @@ function reasonOf(response: ApiResponse): string {
 export async function handleDocumentManifest(method: string, id: string, revText: string, deps: DocumentDeps): Promise<ApiResponse> {
   if (method !== 'GET') return fail(405, `${method} is not something this address accepts.`, 'It answers GET.');
   if (!isDesignId(id)) return fail(400, `${JSON.stringify(id)} cannot be used as a design id.`);
+  deps = documentRequest(deps);
   if (deps.versions === undefined) return fail(501, 'This hub does not keep saved revisions.');
   if (!(await deps.designs.has(id))) return fail(404, `There is no design called '${id}'.`, 'Pick one from GET /api/designs.');
   const rev = await resolveRevision(deps, id, revText);
@@ -162,6 +165,7 @@ async function buildManifest(deps: DocumentDeps, id: string, file: DesignVersion
   }
 
   const { released } = await releasedOf(deps, id);
+  const archive = file.release?.archive ?? file.approval?.archive;
   return {
     format: MANIFEST_FORMAT,
     version: 1,
@@ -171,11 +175,12 @@ async function buildManifest(deps: DocumentDeps, id: string, file: DesignVersion
     locked: true,
     released: released === rev,
     ...(file.approval === undefined ? {} : { approval: { state: file.approval.state, at: file.approval.at, by: file.approval.by } }),
-    ...(file.release === undefined ? {} : { release: { at: file.release.at, by: file.release.by, label: file.release.label } }),
+    ...(file.release === undefined ? {} : { release: { at: file.release.at, by: file.release.by, label: file.release.label, ...(file.release.changeOrder === undefined ? {} : { changeOrder: file.release.changeOrder }) } }),
     savedAt: file.savedAt,
     versionEtag: context.versionEtag,
     drawingDetails: context.drawingDetails,
     ...(context.drawingDetails === 'live' ? { drawingNote: `Drawing details were not frozen for Rev ${rev} (saved before revisions kept them): its documents print the design's current drawing details.` } : {}),
+    ...(archive === undefined ? {} : { archive: { sha256: archive.sha256, size: archive.size, missing: archive.missing } }),
     packageHash: packageHashOf(documents),
     documents,
     unavailable,

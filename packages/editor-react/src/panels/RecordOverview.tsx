@@ -7,6 +7,8 @@
  */
 
 import { IconFileText } from '@tabler/icons-react';
+import { useIntegrationDetails } from '../integration-details.ts';
+import { sourceLabel } from './source-label.ts';
 import type { CadSource, VendorDoc } from '@wirehub/model';
 import { useState, type JSX, type ReactNode } from 'react';
 
@@ -224,6 +226,7 @@ export function WhereUsed(props: {
  * Read-only here; nothing renders when the record links none.
  */
 export function VendorDocsBlock({ docs, href }: { docs: readonly VendorDoc[] | undefined; href?: (asset: string) => string }): JSX.Element | null {
+  const details = useIntegrationDetails();
   if (docs === undefined || docs.length === 0) return null;
   return (
     <Section id="vendor-docs" title="Vendor documents" summary={docs.length} testId="vendor-docs">
@@ -232,14 +235,14 @@ export function VendorDocsBlock({ docs, href }: { docs: readonly VendorDoc[] | u
           <li key={doc.asset}>
             <IconFileText size={14} stroke={1.75} aria-hidden="true" />
             {href === undefined ? (
-              <span title={doc.src}>{doc.label}</span>
+              <span title={sourceLabel(doc.src, details)}>{doc.label}</span>
             ) : (
-              <a href={href(doc.asset)} target="_blank" rel="noopener noreferrer" title={doc.src}>
+              <a href={href(doc.asset)} target="_blank" rel="noopener noreferrer" title={sourceLabel(doc.src, details)}>
                 {doc.label}
               </a>
             )}
-            <span className="cs-wb-doc-src" title={doc.src}>
-              {doc.src}
+            <span className="cs-wb-doc-src" title={sourceLabel(doc.src, details)}>
+              {sourceLabel(doc.src, details)}
             </span>
           </li>
         ))}
@@ -250,16 +253,21 @@ export function VendorDocsBlock({ docs, href }: { docs: readonly VendorDoc[] | u
 
 /** Where the record's values come from — collapsed; the catalog's `src`. */
 export function SourceBlock({ src }: { src: string }): JSX.Element {
+  const details = useIntegrationDetails();
   return (
     <Section id="reference" title="Reference" defaultOpen={false} className="cs-record-src" {...(src === '' ? { summary: '—' } : {})}>
-      {src === '' ? null : <p>{src}</p>}
+      {src === '' ? null : <p>{sourceLabel(src, details)}</p>}
     </Section>
   );
 }
 
 /** "Published from <system> <revision>": a record a CAD tool published (`docs/cad-publish.md`), with the link back. */
 export function CadSourceLine({ source }: { source: CadSource }): JSX.Element {
+  const details = useIntegrationDetails();
   const revision = source.revisionLabel ?? source.revision;
+  if (!details) {
+    return <p className="cs-small cs-record-cad" data-testid="record-cad-source">Imported revision {revision} · {source.publishedAt.slice(0, 10)}</p>;
+  }
   return (
     <p className="cs-small cs-record-cad" data-testid="record-cad-source" title={`${source.project} / ${source.item}, published ${source.publishedAt.slice(0, 10)}${source.reviewedBy === undefined ? '' : `, reviewed by ${source.reviewedBy}`}`}>
       Published from {source.system}{' '}

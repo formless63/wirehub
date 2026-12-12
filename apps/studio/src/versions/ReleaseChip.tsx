@@ -61,7 +61,7 @@ export function ReleaseChip(props: { id: string; rev: string | undefined }): JSX
           <span className="h-[5px] w-[5px] rounded-full bg-warn" aria-hidden="true" />
         ) : null}
       </button>
-      {open ? <VersionsPanel id={props.id} open={open} onOpenChange={setOpen} /> : null}
+      {open ? <VersionsPanel id={props.id} viewedRev={viewing?.rev} open={open} onOpenChange={setOpen} /> : null}
     </>
   );
 }

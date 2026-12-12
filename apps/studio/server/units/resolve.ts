@@ -9,28 +9,30 @@ import type { Batch } from '../inventory/types.ts';
 
 export type UnitRow = Omit<BuiltUnit, 'latest' | 'tests'>;
 
-const MAX_UNITS = 5000;
+export const MAX_UNITS = 5000;
 
-/** Every good unit of these design batches, in batch order (newest first) then place. */
-export function unitsOfBatches(batches: readonly Batch[], labels: Map<string, string>): UnitRow[] {
+export function unitAt(batch: Batch, n: number, labels: Map<string, string>): UnitRow {
+  const serial = batch.serials[n - 1];
+  return {
+    id: `${batch.id}.${n}`, design: batch.item.id, label: labels.get(batch.item.id) ?? batch.item.id, batch: batch.id, n,
+    ...(serial === undefined ? {} : { serial }),
+    ...(batch.batchCode === undefined ? {} : { batchCode: batch.batchCode }),
+    ...(batch.rev === undefined ? {} : { rev: batch.rev }),
+    ...(batch.buildVariant && { buildVariant: batch.buildVariant }),
+    builtAt: batch.at, builtBy: batch.by,
+  };
+}
+
+/** Newest batch first, then place. Skip whole batches before expanding the requested page. */
+export function unitsOfBatches(batches: readonly Batch[], labels: Map<string, string>, offset = 0, limit = MAX_UNITS): UnitRow[] {
   const out: UnitRow[] = [];
-  for (const b of batches) {
-    if (b.item.kind !== 'designs') continue;
-    for (let n = 1; n <= Math.floor(b.units) && out.length < MAX_UNITS; n += 1) {
-      const serial = b.serials[n - 1];
-      out.push({
-        id: `${b.id}.${n}`,
-        design: b.item.id,
-        label: labels.get(b.item.id) ?? b.item.id,
-        batch: b.id,
-        n,
-        ...(serial === undefined ? {} : { serial }),
-        ...(b.batchCode === undefined ? {} : { batchCode: b.batchCode }),
-        ...(b.rev === undefined ? {} : { rev: b.rev }),
-        builtAt: b.at,
-        builtBy: b.by,
-      });
-    }
+  for (const batch of batches) {
+    if (batch.item.kind !== 'designs') continue;
+    const count = Math.floor(batch.units);
+    if (offset >= count) { offset -= count; continue; }
+    for (let n = offset + 1; n <= count && out.length < limit; n++) out.push(unitAt(batch, n, labels));
+    if (out.length === limit) break;
+    offset = 0;
   }
   return out;
 }
@@ -45,7 +47,7 @@ export async function unitRowById(inventory: InventoryStore, id: string, labels:
   const batch = await inventory.read((tx) => tx.batch(id.slice(0, id.lastIndexOf('.'))));
   if (batch === undefined || batch.item.kind !== 'designs') return undefined;
   const n = Number(id.slice(id.lastIndexOf('.') + 1));
-  return n >= 1 && n <= Math.floor(batch.units) ? unitsOfBatches([batch], labels)[n - 1] : undefined;
+  return Number.isSafeInteger(n) && n >= 1 && n <= Math.floor(batch.units) ? unitAt(batch, n, labels) : undefined;
 }
 
 /**

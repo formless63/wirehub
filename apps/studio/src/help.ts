@@ -105,7 +105,7 @@ const SETTINGS_PAGES: Readonly<Record<string, string>> = {
   processes: 'reference/processes/',
   authentication: 'administration/#people-roles-and-tokens',
   runtime: 'administration/#settings-tour',
-  webhooks: 'integrations-and-agents/#pair-a-business-system',
+  webhooks: 'integrations/#pair-a-business-system',
   people: 'administration/#people-roles-and-tokens',
   'module-settings': 'getting-data-in-and-out/#catalog-packs-and-modules',
 };

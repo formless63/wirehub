@@ -5,11 +5,13 @@
  * public site; a link inside a page goes to the bundled page when there is one.
  */
 
-import { useNavigate, useParams, useRouterState } from '@tanstack/react-router';
-import { Page } from '@wirehub/editor-react';
+import { useNavigate, useRouter, useRouterState } from '@tanstack/react-router';
+import { Page, useIntegrationDetails } from '@wirehub/editor-react';
 import { useEffect, useMemo, useRef, useState, type JSX, type MouseEvent } from 'react';
 
-import { DEFAULT_DOCS_BASE } from '../help.ts';
+import { useStudio } from '../studio-context.tsx';
+import { DEFAULT_DOCS_BASE, IN_APP_DOCS_BASE } from '../help.ts';
+import { optionalHelp } from '../docs-search.ts';
 import { ApiReference } from '../help/ApiReference.tsx';
 import '../help/help.css';
 
@@ -20,6 +22,7 @@ interface DocsPage {
   /** the docs site's nav group (`site/docs.mjs`): Guide, Procedures, Workshop and hub, Reference */
   group?: string;
   html: string;
+  standardHtml?: string;
 }
 
 let loaded: Promise<readonly DocsPage[]> | undefined;
@@ -58,10 +61,28 @@ const GROUPS = ['Guide', 'Procedures', 'Workshop and hub', 'Reference'].map((lab
 
 export function HelpRoute(): JSX.Element {
   const navigate = useNavigate();
-  const splat = (useParams({ strict: false }) as { _splat?: string })._splat ?? '';
-  const hash = useRouterState({ select: (s) => s.location.hash });
-  const path = splat === '' || splat.endsWith('/') ? splat : `${splat}/`;
-  const [pages, setPages] = useState<readonly DocsPage[]>();
+  const router = useRouter();
+  // Read the path and anchor from the same navigation, even during a replacement.
+  const { pathname, hash } = useRouterState({ select: (s) => s.location });
+  const splat = pathname.startsWith(IN_APP_DOCS_BASE) ? pathname.slice(IN_APP_DOCS_BASE.length) : '';
+  const { prefsReady } = useStudio();
+  const details = useIntegrationDetails();
+  const requested = splat === '' || splat.endsWith('/') ? splat : `${splat}/`;
+  const path = requested === 'integrations-and-agents/' ? 'integrations/' : requested;
+  const gated = optionalHelp(hash === '' ? path : `${path}#${hash}`);
+  // Wait for the account before replacing a bookmark. Never mount the overview
+  // under another article's URL: relative links also need the right browser base.
+  const pending = gated && !prefsReady;
+  const overview = gated && !details;
+  const replace = overview || requested !== path;
+  useEffect(() => {
+    if (pending || !replace) return;
+    // An empty router splat drops the final slash, breaking native relative links.
+    if (overview) router.history.replace(IN_APP_DOCS_BASE);
+    else void navigate({ to: '/help/$', params: { _splat: path }, hash, replace: true });
+  }, [router, navigate, pending, replace, overview, path, hash]);
+  const [allPages, setPages] = useState<readonly DocsPage[]>();
+  const pages = useMemo(() => details ? allPages : allPages?.filter((p) => !optionalHelp(p.path)), [details, allPages]);
   const article = useRef<HTMLElement>(null);
   useEffect(() => {
     let live = true;
@@ -70,13 +91,13 @@ export function HelpRoute(): JSX.Element {
       live = false;
     };
   }, []);
-  const page = pages?.find((p) => p.path === path);
-  const missing = pages !== undefined && page === undefined;
+  const page = pending || replace ? undefined : pages?.find((p) => p.path === path);
+  const missing = !pending && !replace && pages !== undefined && page === undefined;
   // not carried here: the public site has it (or says it does not)
   useEffect(() => {
     if (missing) window.location.replace(`${DEFAULT_DOCS_BASE}${path}${hash === '' ? '' : `#${hash}`}`);
   }, [missing, path, hash]);
-  const html = useMemo(() => (page === undefined ? '' : withPublicImages(page.html, page.path)), [page]);
+  const html = useMemo(() => (page === undefined ? '' : withPublicImages(details ? page.html : page.standardHtml ?? page.html, page.path)), [details, page]);
   useEffect(() => {
     if (page === undefined) return;
     const target = hash === '' ? undefined : document.getElementById(decodeURIComponent(hash));
@@ -98,7 +119,7 @@ export function HelpRoute(): JSX.Element {
       return;
     }
     event.preventDefault();
-    const bundled = pages?.some((p) => p.path === target.path) === true;
+    const bundled = allPages?.some((p) => p.path === target.path) === true;
     if (!bundled) return void window.open(`${DEFAULT_DOCS_BASE}${target.path}${target.hash}`, '_blank', 'noopener,noreferrer');
     void navigate({ to: '/help/$', params: { _splat: target.path }, hash: target.hash.replace(/^#/, '') });
   };
@@ -108,7 +129,7 @@ export function HelpRoute(): JSX.Element {
       <div className="cs-help">
         <nav className="cs-help-nav" aria-label="Documentation">
           <ul>
-            <li><a href="/help/" aria-current={path === '' ? 'page' : undefined} onClick={(e) => { e.preventDefault(); void navigate({ to: '/help/$', params: { _splat: '' } }); }}>Overview</a></li>
+            <li><a href="/help/" aria-current={path === '' ? 'page' : undefined} onClick={(e) => { e.preventDefault(); router.history.push(IN_APP_DOCS_BASE); }}>Overview</a></li>
           </ul>
           {GROUPS.map((group) => (
             <div key={group.label}>

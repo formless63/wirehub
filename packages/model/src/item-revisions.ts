@@ -25,8 +25,18 @@ export const REVISION_LABEL_SCHEMES: readonly RevisionLabelScheme[] = ['rev', 's
 /** What a semver release (or the target of one) raises. */
 export type ReleaseBump = 'major' | 'minor' | 'patch';
 
+interface IssuedPackage {
+  /** SHA-256 of the exact ZIP, stored alongside the design's other content-addressed blobs. */
+  sha256: string;
+  size: number;
+  missing: number;
+  /** Effective limits when an older saved design carried no criteria. */
+  testCriteria?: Record<string, number>;
+}
+
 /** The recorded release of a version: who released it, when, and the label it was released under. */
 export interface VersionRelease {
+  archive?: IssuedPackage;
   at: string;
   by: string;
   /** what they said (optional with approvals off; the approval's comment with them on) */
@@ -53,6 +63,8 @@ export interface VersionRelease {
    * 2026-12. Absent on a release made before: its drawing stays one sheet, byte for byte as released.
    */
   assembly?: 'sheet';
+  /** New drawing bills include non-mold mechanicals. Older releases retain their original rows. */
+  hardware?: true;
   /**
    * `bands`: its drawing is laid out in three bands (cutaway, remarks and BOM; the assembly view;
    * the pin map with plug symbols), identical plugs share a BOM line, the rule since 2026-12-07;
@@ -82,6 +94,8 @@ export type ApprovalState = 'submitted' | 'approved' | 'rejected';
 
 /** The latest approval step of a version (the whole trail is in `history`). */
 export interface VersionApproval {
+  /** For a newly approved format 1 or 2 design, where approval itself is the release. */
+  archive?: IssuedPackage;
   state: ApprovalState;
   /** ISO time stamp of this step */
   at: string;

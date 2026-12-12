@@ -11,9 +11,24 @@
  * is sent up when the hub answers, so nothing a person chose is lost.
  */
 
-import { localPrefsBackend, setPrefsBackend, type PrefsBackend } from '@wirehub/editor-react';
+import { useCallback, useState } from 'react';
+import { localPrefsBackend, usePref, setPrefsBackend, type PrefsBackend } from '@wirehub/editor-react';
 
 import { request } from './definitions.browser.ts';
+import type { StudioUser } from './me.browser.ts';
+
+// The opaque scope identifies one person in one catalog, even when two display names
+// match. Older hosts without a scope keep this choice only for the current identity.
+export function useIntegrationPreference(me: StudioUser | undefined): [boolean, (show: boolean) => void] {
+  const key = me?.draftScope ? `integration-details.${me.draftScope.slice(0, 40)}` : undefined;
+  const [stored, save] = usePref(key, false, (v): v is boolean => typeof v === 'boolean');
+  const [temporary, setTemporary] = useState<StudioUser>();
+  const set = useCallback((show: boolean) => {
+    if (key === undefined) setTemporary(show ? me : undefined);
+    else save(show);
+  }, [key, me, save]);
+  return [key === undefined ? me !== undefined && temporary === me : stored, set];
+}
 
 const MIRROR = 'wirehub:prefs:';
 const FLUSH_MS = 400;

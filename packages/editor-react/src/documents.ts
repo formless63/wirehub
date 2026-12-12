@@ -506,6 +506,7 @@ export const DRAWING_FIELD_LABELS: Record<keyof DrawingMeta, string> = {
   cutawayOnSheet: 'Cable cutaway on the drawing',
   assembly: 'Assembly view',
   rules: 'Drawing rules',
+  legacyHardware: 'Drawing hardware rows',
   sheet: 'Sheet options',
   test: 'Test parameters',
   src: 'Reference',

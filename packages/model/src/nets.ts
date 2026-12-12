@@ -15,6 +15,7 @@ import {
   type CableDesign,
   type Db,
   type Issue,
+  type PcbaDefinition,
   type PcbaLinkElement,
   type TerminalRef,
 } from './model.ts';
@@ -119,6 +120,25 @@ function subassemblyGraph(design: CableDesign, db: Db): DesignGraph {
   return { nodes, edges, issues: [...flat.issues, ...graph.issues] };
 }
 
+/** Never merge a disputed edge into a meter net. Keep the same evidence for board traces. */
+export function linkDisputes(id: string, board: PcbaDefinition, link: PcbaDefinition['internalLinks'][number]): (Issue & { ref?: string })[] {
+  const native = board.netlist;
+  if (native === undefined) return [];
+  const a = native.terminals[link.from];
+  const b = native.terminals[link.to];
+  const elements = linkElements(link);
+  const fact = `${id}: ${board.id} declares ${link.from}–${link.to}`;
+  if (elements.length === 0 && a !== undefined && b !== undefined && a !== b) {
+    return [{ severity: 'error', where: id, code: 'trace-declared-copper-split',
+      message: `${fact} as plain copper, but its board file puts them on different nets (${a}, ${b}).` }];
+  }
+  return elements.flatMap((element) => {
+    const part = element.designator === undefined ? undefined : native.parts.find((p) => p.ref === element.designator);
+    return part?.dnp === true ? [{ severity: 'error' as const, where: id, code: 'trace-declared-through-dnp', ref: part.ref,
+      message: `${fact} through ${part.ref}, but its board file marks ${part.ref} do-not-populate.` }] : [];
+  });
+}
+
 function ownGraph(design: CableDesign, db: Db): DesignGraph {
   const issues: Issue[] = [];
   const edges: GraphEdge[] = [];
@@ -200,6 +220,11 @@ function ownGraph(design: CableDesign, db: Db): DesignGraph {
       const a = resolve({ instance: instance.id, terminal: link.from });
       const b = resolve({ instance: instance.id, terminal: link.to });
       if (a === undefined || b === undefined) continue;
+      const disputed = linkDisputes(instance.id, pcba, link);
+      if (disputed.length > 0) {
+        issues.push(...disputed);
+        continue;
+      }
       const via = linkVia(link);
       edges.push({
         a,

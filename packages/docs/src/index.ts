@@ -101,6 +101,7 @@ export { feetAttribute, feetFromMm, feetText, lengthFromMm, mmFromFeet, num, rou
 export type { Length } from './units.ts';
 
 export * from './drawing/index.ts';
+export { withSnapshotArt } from './drawing/assets.ts';
 
 export {
   BRANCH_STEP_DEG,

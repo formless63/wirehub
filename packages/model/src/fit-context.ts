@@ -2,7 +2,7 @@
  * Fit context (`docs/fit-context.md`): a read-only snapshot of everything one part has to fit —
  * a breakout's mold, the shell at a cable end — taken from a saved revision of a design.
  *
- * A CAD system (CouchCAD) designs the part against it and publishes the part back with the
+ * A CAD system designs the part against it and publishes the part back with the
  * context's `sha256` (`docs/cad-publish.md`, `fitContext`); the hub binds the part to the slot and
  * calls it **stale** when the design's context no longer hashes the same.
  *
@@ -216,7 +216,14 @@ export interface FitContext extends FitContextBody {
 }
 
 /** Why a target cannot give a context. */
-export class FitTargetMissing extends Error {}
+export class FitTargetMissing extends Error {
+  readonly state: 'missing' | 'incomplete';
+
+  constructor(message: string, state: 'missing' | 'incomplete' = 'missing') {
+    super(message);
+    this.state = state;
+  }
+}
 
 /**
  * The sections the `sha256` covers: what a part fits against. The design, its revision and save
@@ -312,7 +319,7 @@ export function buildFitContext(
   const endOf = (segment: string, end: 'a' | 'b', role: FitEnd['role']): void => {
     if (ends.some((e) => e.segment === segment && e.end === end)) return;
     const s = segments.get(segment);
-    if (s === undefined) throw new FitTargetMissing(`segment '${segment}' is not on the design`);
+    if (s === undefined) throw new FitTargetMissing(`segment '${segment}' is not on the design`, 'incomplete');
     ends.push({ segment, end, stock: s.def, role, segmentRole: nul(s.role), lengthMm: nul(s.lengthMm), scope: s.scope === undefined ? null : [...s.scope], exit: null });
   };
 
@@ -426,7 +433,7 @@ export function buildFitContext(
   const stockIds = [...new Set(ends.map((e) => e.stock))].sort();
   const stocks: FitStock[] = stockIds.map((id) => {
     const w = findWire(db, id);
-    if (w === undefined) throw new FitTargetMissing(`stock '${id}' is not in the library`);
+    if (w === undefined) throw new FitTargetMissing(`stock '${id}' is not in the library`, 'incomplete');
     return {
       id,
       label: w.label,

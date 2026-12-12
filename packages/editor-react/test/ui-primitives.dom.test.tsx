@@ -4,6 +4,8 @@
  * names, states and key handling, not geometry.
  */
 
+import { readFileSync } from 'node:fs';
+import { URL as NodeURL } from 'node:url';
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { useState } from 'react';
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
@@ -440,10 +442,33 @@ describe('Dialog, ConfirmDialog, Drawer', () => {
     expect(onConfirm).toHaveBeenCalled();
   });
 
+  it('stacks a modal drawer above its own backdrop and below the dialog backdrop', async () => {
+    const style = document.createElement('style');
+    style.textContent = readFileSync(new NodeURL('../src/ui/ui.css', import.meta.url), 'utf8');
+    document.head.appendChild(style);
+    try {
+      render(<Drawer open modal title="Review" onClose={vi.fn()}>body</Drawer>);
+      const drawer = await screen.findByRole('dialog', { name: 'Review' });
+      const backdrop = document.querySelector('.cs-ui-overlay')!;
+      const layer = (element: Element) => Number.parseInt(getComputedStyle(element).zIndex, 10);
+      expect(layer(backdrop)).toBeLessThan(layer(drawer));
+      const dialogBackdrop = document.createElement('div');
+      dialogBackdrop.className = 'cs-ui-overlay';
+      drawer.appendChild(dialogBackdrop);
+      expect(layer(drawer)).toBeLessThan(layer(dialogBackdrop));
+    } finally {
+      style.remove();
+    }
+  });
+
   it('Drawer: a named dialog with a Close button', async () => {
     const onClose = vi.fn();
     render(<Drawer open title="Details" onClose={onClose}>body</Drawer>);
     const drawer = await screen.findByRole('dialog', { name: 'Details' });
+    await waitFor(() => expect(document.activeElement).toBe(within(drawer).getByText('body')));
+    key(drawer, 'Escape');
+    expect(onClose).toHaveBeenCalledTimes(1);
+    onClose.mockClear();
     fireEvent.click(within(drawer).getByRole('button', { name: 'Close' }));
     expect(onClose).toHaveBeenCalled();
   });

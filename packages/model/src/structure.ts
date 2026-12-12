@@ -12,7 +12,7 @@
  * Pure: no IO.
  */
 
-import { passThroughRuns } from './breakouts.ts';
+import { continuousRuns, continuousCutMm } from './breakouts.ts';
 import { integratedConnectorDuplicates } from './connector-mounting.ts';
 import { cavityRows } from './crimp.ts';
 import type { DeviceProfile } from './devices.ts';
@@ -101,22 +101,18 @@ export function foldParts(design: CableDesign, db: Db, options: FoldOptions = {}
   };
   const explicitPieces = new Set<string>();
 
-  const runs = passThroughRuns(design, db);
-  const runIds = new Set(runs.map((r) => r.segment));
+  const runs = continuousRuns(design, db);
   const supplied = options.supplied ?? [];
   const covered = new Set(supplied.flatMap((s) => [...s.covers]));
 
   /* --- wire stock: a run through a breakout is cut with its trunk --- */
   for (const instance of design.instances.segments) {
-    if (runIds.has(instance.id) || covered.has(instance.id)) continue;
-    const own = runs.filter((r) => r.trunk === instance.id);
-    let cutMm = instance.lengthMm;
-    // the longest run out of the breakout is cut with the trunk (a run of unknown length leaves the cut as recorded)
-    const lengths = own.map((r) => r.lengthMm);
-    if (own.length > 0 && cutMm !== undefined && lengths.every((l): l is number => l !== undefined)) cutMm += Math.max(...lengths);
+    const own = runs.get(instance.id);
+    if (own === undefined || covered.has(instance.id)) continue;
+    const cutMm = continuousCutMm(instance.lengthMm, own);
     const role = instance.role ?? 'wire run';
     const key = `wire|${instance.def}|${role}|${cutMm ?? 'unspecified'}`;
-    add(key, { category: 'wire', list: 'wires', def: instance.def, ...(cutMm === undefined ? {} : { cutMm }) }, instance.id, own.map((r) => r.segment), 1);
+    add(key, { category: 'wire', list: 'wires', def: instance.def, ...(cutMm === undefined ? {} : { cutMm }) }, instance.id, own.ids, 1);
     explicitPieces.add(key);
   }
 

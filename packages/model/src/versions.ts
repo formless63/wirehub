@@ -14,6 +14,7 @@ import type {
   ComponentDefinition,
   ConnectorDefinition,
   Db,
+  DrawingArtData,
   Issue,
   Joint,
   MechanicalDefinition,
@@ -72,6 +73,8 @@ export function versionArtwork(file: Pick<DesignVersionFile, 'depictions'>): Rec
 
 /** The definitions a version was released against — only the ones it references. */
 export interface FrozenDefinitions {
+  /** Resolved catalog drawing data, separate from depiction blobs. Empty means captured without art. */
+  drawingArt?: DrawingArtData;
   connectors: ConnectorDefinition[];
   bodies: ConnectorBody[];
   interfaces: Interface[];
@@ -164,6 +167,8 @@ export interface DesignVersionFile {
    * Absent on versions saved before it existed: those print today's details and say so.
    */
   drawing?: FrozenDrawing;
+  /** Effective document test limits at save time. Older snapshots read the hub's current defaults. */
+  testCriteria?: Record<string, number>;
   history: VersionHistoryEntry[];
 }
 
@@ -345,6 +350,47 @@ export function referencedDefinitionIds(design: CableDesign, db: Db): {
   };
 }
 
+/** Only catalog keys a version can draw. Art values remain opaque to the electrical model. */
+function drawingArtKeys(frozen: FrozenDefinitions, db: Db) {
+  const connectors = frozen.connectors.map((c) => c.id);
+  const bodies = new Set(frozen.connectors.flatMap((c) => c.body === undefined ? [] : [c.body]));
+  const parts = [...connectors, ...bodies];
+  const mechanicals = frozen.mechanicals.map((m) => m.id);
+  const faces = new Set(parts);
+  // Face lookup can share the body's other pinouts or mirror the mating face.
+  const mates = new Set<string>();
+  for (const id of parts) {
+    const mate = id.replace(/(^|-)(male|female)($|-)/, (_, a, gender, b) => a + (gender === 'male' ? 'female' : 'male') + b);
+    if (mate !== id) {
+      faces.add(mate);
+      if (bodies.has(id)) mates.add(mate);
+    }
+  }
+  for (const c of db.connectors) if (c.body !== undefined && (bodies.has(c.body) || mates.has(c.body))) faces.add(c.id);
+  return {
+    faces,
+    plugs: new Set([...parts, ...parts.map((id) => `${id}-ra`)]),
+    profiles: new Set([...parts, ...mechanicals, ...mechanicals.flatMap((m) => connectors.map((c) => `${m}.${c}`))]),
+    cutaways: new Set(frozen.wires.map((w) => w.id)),
+  };
+}
+
+/** Unlocking a snapshot keeps the art (including absence) of existing parts. New parts take today's art. */
+function captureDrawingArt(frozen: FrozenDefinitions, db: Db, previous?: FrozenDefinitions): DrawingArtData {
+  const keep = drawingArtKeys(frozen, db);
+  const prior = previous === undefined ? undefined : drawingArtKeys(previous, db);
+  const out: DrawingArtData = {};
+  for (const group of ['faces', 'plugs', 'profiles', 'cutaways'] as const) {
+    const records = Object.fromEntries([...keep[group]].sort().flatMap((id) => {
+      const source = prior?.[group].has(id) ? previous?.drawingArt : db.drawingArt;
+      const values = source?.[group];
+      return values !== undefined && Object.hasOwn(values, id) ? [[id, values[id]]] : [];
+    }));
+    if (Object.keys(records).length > 0) out[group] = records;
+  }
+  return out;
+}
+
 /** A frozen copy of every definition `design` references in `db`. Deep copies. */
 export function freezeDefinitions(design: CableDesign, db: Db): FrozenDefinitions {
   const ids = referencedDefinitionIds(design, db);
@@ -381,6 +427,7 @@ export function freezeDefinitions(design: CableDesign, db: Db): FrozenDefinition
   };
   const vocab = usedVocab({ design, frozen }, db.vocab);
   if (vocab !== undefined) frozen.vocab = vocab;
+  frozen.drawingArt = db.drawingArt === undefined ? {} : captureDrawingArt(frozen, db);
   return JSON.parse(JSON.stringify(frozen)) as FrozenDefinitions;
 }
 
@@ -458,6 +505,8 @@ export function versionDb(definitions: FrozenDefinitions, live?: Db): Db {
           wires: { ...(live?.tags?.wires ?? {}), ...(definitions.tags.wires ?? {}) },
         };
   return {
+    // A legacy snapshot never used catalog art. Never fill its gap from today's library.
+    ...(definitions.drawingArt === undefined ? {} : { drawingArt: definitions.drawingArt }),
     connectors: overlay(definitions.connectors, live?.connectors),
     wires: overlay(definitions.wires, live?.wires),
     components: overlay(definitions.components, live?.components),
@@ -568,6 +617,7 @@ export function canonicalVersionFile(file: DesignVersionFile): DesignVersionFile
       ...(d.processes === undefined || d.processes.length === 0 ? {} : { processes: byId(d.processes) }),
       ...(d.tags === undefined ? {} : { tags: d.tags }),
       ...(d.vocab === undefined ? {} : { vocab: d.vocab }),
+      ...(d.drawingArt === undefined ? {} : { drawingArt: d.drawingArt }),
     },
     depictions: Object.fromEntries(
       Object.entries(file.depictions)
@@ -582,6 +632,7 @@ export function canonicalVersionFile(file: DesignVersionFile): DesignVersionFile
     ...(file.findings === undefined || file.findings.length === 0 ? {} : { findings: file.findings }),
     ...(file.device === undefined ? {} : { device: file.device }),
     ...(file.drawing === undefined ? {} : { drawing: file.drawing }),
+    ...(file.testCriteria === undefined ? {} : { testCriteria: file.testCriteria }),
     history: file.history,
   };
 }
@@ -730,6 +781,7 @@ export function editVersion(
   design = pinSubassemblies(design, live.assemblies === undefined ? db : { ...db, assemblies: live.assemblies }).design;
   // processes it already captured stay as captured; one the edit newly needs comes from the live vocabulary
   const definitions = freezeDefinitions(design, { ...db, processes: overlay(file.definitions.processes ?? [], live.processes) });
+  definitions.drawingArt = structuredClone(captureDrawingArt(definitions, live, file.definitions));
   const before = { design: file.design, definitions: file.definitions };
   const after = { design, definitions };
   const changes = diffLines(diffVersions(before, after));
@@ -761,7 +813,7 @@ const LIST_NOUN: Record<InstanceList, string> = {
   breakouts: 'breakout',
 };
 
-type DefinitionList = Exclude<keyof FrozenDefinitions, 'tags' | 'vocab'>;
+type DefinitionList = Exclude<keyof FrozenDefinitions, 'tags' | 'vocab' | 'drawingArt'>;
 const DEFINITION_LISTS: readonly DefinitionList[] = ['connectors', 'bodies', 'interfaces', 'wires', 'components', 'pcbas', 'mechanicals', 'processes'];
 const DEF_NOUN: Record<DefinitionList, string> = {
   connectors: 'connector',

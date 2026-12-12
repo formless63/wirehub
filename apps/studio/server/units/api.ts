@@ -12,13 +12,14 @@
 
 import { randomBytes } from 'node:crypto';
 
-import { UNIT_ID, unitTestInputProblems, type BuiltUnit, type UnitTest, type UnitTestInput, type UnitTestKind } from '../../src/units.ts';
+import { unitTestInputProblems, type QueueFilter, type BuiltUnit, type UnitTest, type UnitTestInput, type UnitTestKind } from '../../src/units.ts';
 import type { ApiResponse } from '../api.ts';
 import type { EventHub } from '../events.ts';
 import type { InventoryStore } from '../inventory/store.ts';
 import { actorName, type StudioUser } from '../me.ts';
-import { coverageFor, withApplicability, type CoverageDeps } from './coverage.ts';
-import { designBatches, unitRowById, unitsOfBatches, type UnitRow } from './resolve.ts';
+import { coverageFor, latestRev, withApplicability, type CoverageDeps } from './coverage.ts';
+import { testQueue } from './queue.ts';
+import { MAX_UNITS, designBatches, resolveUnitRef, unitRowById, unitsOfBatches, type UnitRow } from './resolve.ts';
 import type { UnitTestStore } from './store.ts';
 
 export const UNIT_ROUTES = [
@@ -75,16 +76,51 @@ export async function handleUnitsRequest(request: { method: string; path: string
   if (id === undefined) {
     if (method !== 'GET') return fail(405, 'GET only.');
     const design = query.get('design') ?? undefined;
-    const units = unitsOfBatches(await designBatches(deps.inventory, design), await labelsOf(deps));
-    const tests = store === undefined ? [] : await store.list(design === undefined ? {} : { design });
+    const rev = query.get('rev');
+    if (rev !== null && rev !== 'draft' && !/^\d+$/.test(rev)) return fail(400, 'Choose a saved revision or draft.');
+    const product = query.get('product');
+    const variant = query.get('variant');
+    const snapshot = query.get('snapshot');
+    if ((product === null) !== (variant === null)) return fail(400, 'Choose both a product and a variant.');
+    const matches = (designId: string, builtRev?: number, v?: UnitRow['buildVariant']) =>
+      (product === null || (v?.product === product && v?.variant === variant)) &&
+      (snapshot === null || (v?.hash ?? 'base') === snapshot) &&
+      (design === undefined || design === designId) && (rev === null || rev === String(builtRev ?? 'draft'));
+    const scan = query.get('scan')?.trim();
+    if (scan !== undefined) {
+      const found = await resolveUnitRef(deps, scan);
+      const row = found && await unitRowById(deps.inventory, found);
+      if (!row) return fail(404, 'No unique match. Scan the full unit ID or a unique serial.');
+      if (!matches(row.design, row.rev, row.buildVariant)) return fail(409, 'This unit is outside the selected design, variant or revision.');
+      return { status: 200, body: { id: row.id } };
+    }
+    const kind = query.get('plan');
+    if (kind !== null && kind !== 'continuity' && kind !== 'bench') return fail(400, 'Choose continuity or bench.');
+    const filter = query.get('queue') ?? 'pending';
+    if (!['pending', 'review', 'failed', 'stale', 'unknown', 'passed', 'all'].includes(filter)) return fail(400, 'Unknown test queue.');
+    const offset = Number(query.get('offset') ?? 0);
+    const limit = Number(query.get('limit') ?? MAX_UNITS);
+    if (!Number.isSafeInteger(offset) || offset < 0 || !Number.isSafeInteger(limit) || limit < 1 || limit > MAX_UNITS) {
+      return fail(400, `Use a non-negative offset and a limit of 1 to ${MAX_UNITS} units.`);
+    }
+    const batches = (await designBatches(deps.inventory, design)).filter(b => b.item.kind === 'designs' && matches(b.item.id, b.rev, b.buildVariant));
+    const labels = await labelsOf(deps);
+    const page = { ...deps, coverageCache: new Map(), latestCache: new Map() };
+    const history = kind ? await store?.list({ design }) ?? [] : undefined;
+    const queue = kind && history && await testQueue(page, batches, history, labels, kind, filter as QueueFilter, offset, limit);
+    const total = queue ? queue.total : batches.reduce((n, b) => n + Math.floor(b.units), 0);
+    const units = queue ? queue.rows : unitsOfBatches(batches, labels, offset, limit);
+    const ids = new Set(units.map(u => u.id));
+    const tests = store === undefined || !ids.size ? [] : history ? history.filter(t => ids.has(t.unit)) : await store.list({ units: ids });
     const byUnit = new Map<string, UnitTest[]>();
     for (const t of tests) byUnit.set(t.unit, [...(byUnit.get(t.unit) ?? []), t]);
+    // Only share computed coverage inside this response. A saved revision can be reopened.
     const out: BuiltUnit[] = [];
     for (const u of units) {
       const mine = byUnit.get(u.id) ?? [];
-      out.push({ ...u, latest: mine.length === 0 ? {} : await latestOf(deps, u.design, mine), tests: mine.length });
+      out.push({ ...u, latest: mine.length === 0 ? {} : await latestOf(page, u.design, mine), tests: mine.length });
     }
-    return { status: 200, body: { units: out, ...(design === undefined ? {} : { design }) } };
+    return { status: 200, body: { units: out, total, ...(queue ? { groups: queue.groups } : {}), ...(offset + units.length < total ? { nextOffset: offset + units.length } : {}), ...(design === undefined ? {} : { design }) } };
   }
 
   const unit = await unitById(deps, id);
@@ -92,6 +128,13 @@ export async function handleUnitsRequest(request: { method: string; path: string
 
   if (action === undefined) {
     if (method !== 'GET') return fail(405, 'GET only; record a result with POST …/tests.');
+    const plan = query.get('plan');
+    if (plan !== null) {
+      if (plan !== 'continuity' && plan !== 'bench') return fail(400, 'Choose continuity or bench.');
+      const latest = await latestRev(deps, unit.design);
+      const target = latest === undefined ? undefined : await coverageFor(deps, unit.design, latest, plan, unit.buildVariant, true);
+      return { status: 200, body: { latest, target } };
+    }
     const tests = store === undefined ? [] : await store.list({ unit: unit.id });
     const views = await withApplicability(deps, unit.design, tests);
     return { status: 200, body: { unit: { ...unit, latest: tests.length === 0 ? {} : await latestOf(deps, unit.design, tests), tests: tests.length }, tests: views } };
@@ -104,7 +147,11 @@ export async function handleUnitsRequest(request: { method: string; path: string
     if (problems.length > 0) return { status: 400, body: { error: 'The result cannot be saved.', problems } };
     const input = request.body as UnitTestInput;
     const user = request.user ?? fallbackUser;
-    const coverage = await coverageFor(deps, unit.design, unit.rev, input.kind);
+    const target = input.target;
+    const coverage = await coverageFor(deps, unit.design, target?.rev ?? unit.rev, input.kind, unit.buildVariant, !!target);
+    if (unit.buildVariant && !coverage) return fail(409, 'This variant plan cannot be verified. Check the SKU, drawing, length and saved revision.');
+    if (target && (coverage?.sha !== target.sha || (await latestRev(deps, unit.design)) !== target.rev))
+      return fail(409, 'The test plan changed or is no longer the latest save.', 'Reopen Result and check the latest plan before recording a new result.');
     const note = typeof input.note === 'string' && input.note.trim() !== '' ? input.note.trim() : undefined;
     const test: UnitTest = {
       id: `ut-${randomBytes(5).toString('hex')}`,

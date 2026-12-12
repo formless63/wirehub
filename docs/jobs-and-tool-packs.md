@@ -135,8 +135,7 @@ connects to or operates a printer.
 API: `GET|PUT /api/print/profiles`, `GET|POST /api/print/slicers/orcaslicer/profiles`, `GET|POST /api/print/mechanicals/:id`,
 `POST /api/print/mechanicals/:id/files`, `DELETE /api/print/mechanicals/:id/files/:asset`,
 `POST /api/print/mechanicals/:id/variants`. Resin printing (the resin pack, `.goo` output):
-`docs/print-resin.md`. An agent starts these runs over MCP with `run_tool` and a `tools:run`
-token (`docs/mcp.md`).
+`docs/print-resin.md`. To start runs with a personal API token, select **Tool runs** (`tools:run`).
 
 ## The runner
 

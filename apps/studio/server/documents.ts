@@ -40,7 +40,7 @@ import { pdfEngineOf, type PdfEngine } from './render/browser-pdf.ts';
 import type { RuntimeSettings } from './runtime-settings.ts';
 import type { DocStore } from './storage/doc-store.ts';
 import type { VersionStore } from './versions.ts';
-import { designReleases } from './releases.ts';
+import { designReleases, type DesignReleases } from './releases.ts';
 import { withDesignLibrary } from './assemblies.ts';
 import type { DepictionStore } from './depictions.ts';
 import { depictionIdsOf, revisionDepictions, safeCatalog, storeDepictions } from './render/depictions.ts';
@@ -66,6 +66,8 @@ export interface DocumentDeps extends SchemeDeps {
   offers?: OfferStore;
   loadDb: () => Awaitable<Db>;
   versions?: VersionStore;
+  /** Only populated on the short-lived copy made at the document route boundary. */
+  releasesForRequest?: (id: string) => Promise<DesignReleases>;
   drawings?: DrawingStore;
   /** the environment's default test parameters (`WIREHUB_TEST_DEFAULTS`): the fallback the engineering settings override */
   testDefaults?: TestParameters;
@@ -85,6 +87,36 @@ export interface DocumentDeps extends SchemeDeps {
   runtimeSettings?: RuntimeSettings;
   /** released renders by render key (`document-cache.ts`); absent: a revision is rendered on every request */
   documentCache?: DocumentCache;
+}
+
+/** Each document request reads and labels each revision at most once, including legacy layout
+ * detection, the history table and every file in a manifest. No shared cache survives an edit. */
+export function documentRequest(deps: DocumentDeps): DocumentDeps {
+  const store = deps.versions;
+  if (store === undefined) return deps;
+  const files = new Map<string, Promise<DesignVersionFile | undefined>>();
+  const summaries = new Map<string, Promise<DesignReleases>>();
+  const versions: VersionStore = {
+    ...store,
+    read(id, rev) {
+      const key = id + '/' + rev;
+      let file = files.get(key);
+      if (file === undefined) files.set(key, file = Promise.resolve(store.read(id, rev)));
+      return file;
+    },
+  };
+  return {
+    ...deps, versions,
+    releasesForRequest(id) {
+      let results = summaries.get(id);
+      if (results === undefined) summaries.set(id, results = designReleases(deps, versions, id));
+      return results;
+    },
+  };
+}
+
+function releasesFor(deps: DocumentDeps, id: string): Promise<DesignReleases> {
+  return deps.releasesForRequest?.(id) ?? designReleases(deps, deps.versions, id);
 }
 
 function fail(status: number, error: string, hint?: string): ApiResponse {
@@ -120,8 +152,8 @@ export interface Loaded {
   drawingDetails?: DrawingDetails;
   /** a saved revision's label (`revisionLabels`): what its title block prints as REV */
   label?: { label: string; short: string };
-  /** its recorded release with approvals off (approved ones read `approvals`) */
-  release?: { by: string; at: string };
+  /** its recorded release, independent of the current approval setting */
+  release?: { by: string; at: string; changeOrder?: string; hardware?: true };
   /** released before sheets printed the drawing's own revision in REV: its sheets keep the design label there (`revisionCell`) */
   legacyRev?: boolean;
   /** released before the documents spelled it mold: its documents keep "mould" (`legacyMouldSpelling`) */
@@ -134,6 +166,10 @@ export interface Loaded {
 
 /** Where a saved revision's drawing details come from (`X-WireHub-Drawing-Details`). */
 export type DrawingDetails = 'frozen' | 'live';
+
+function frozenCriteria(file: DesignVersionFile | undefined): TestParameters | undefined {
+  return file?.testCriteria ?? file?.release?.archive?.testCriteria ?? file?.approval?.archive?.testCriteria;
+}
 
 /** The drawing details a saved revision prints: the ones frozen with it, else (saved before that existed) today's sidecar. */
 async function revisionDrawing(deps: DocumentDeps, id: string, file: DesignVersionFile): Promise<{ meta: DrawingMeta; photo?: string; details: DrawingDetails }> {
@@ -171,7 +207,7 @@ export async function resolveRevision(deps: DocumentDeps, id: string, rev: strin
 
 /** The released revision: the latest one `isReleased` says is (`releases.ts`). */
 export async function releasedOf(deps: DocumentDeps, id: string): Promise<{ released?: number; approvalsOn: boolean; label?: string }> {
-  const releases = await designReleases(deps, deps.versions, id);
+  const releases = await releasesFor(deps, id);
   const label = releases.summaries.find((s) => s.rev === releases.releasedRev)?.label;
   return { ...(releases.releasedRev === undefined ? {} : { released: releases.releasedRev, ...(label === undefined ? {} : { label }) }), approvalsOn: releases.approvalsOn };
 }
@@ -182,7 +218,7 @@ export async function releasedOf(deps: DocumentDeps, id: string): Promise<{ rele
  */
 export async function legacyRevCell(deps: DocumentDeps, id: string, file: DesignVersionFile): Promise<boolean> {
   if (file.release?.revCell === 'drawing') return false;
-  const releases = await designReleases(deps, deps.versions, id);
+  const releases = await releasesFor(deps, id);
   const self = releases.summaries.find((s) => s.rev === file.rev);
   return self !== undefined && isReleased(self, releases.approvalsOn);
 }
@@ -193,7 +229,7 @@ export async function legacyRevCell(deps: DocumentDeps, id: string, file: Design
  */
 export async function legacyMouldSpelling(deps: DocumentDeps, id: string, file: DesignVersionFile): Promise<boolean> {
   if (file.release?.spelling === 'mold') return false;
-  const releases = await designReleases(deps, deps.versions, id);
+  const releases = await releasesFor(deps, id);
   const self = releases.summaries.find((s) => s.rev === file.rev);
   return self !== undefined && isReleased(self, releases.approvalsOn);
 }
@@ -204,7 +240,7 @@ export async function legacyMouldSpelling(deps: DocumentDeps, id: string, file: 
  */
 export async function legacyAssemblySheet(deps: DocumentDeps, id: string, file: DesignVersionFile): Promise<boolean> {
   if (file.release?.assembly === 'sheet') return false;
-  const releases = await designReleases(deps, deps.versions, id);
+  const releases = await releasesFor(deps, id);
   const self = releases.summaries.find((s) => s.rev === file.rev);
   return self !== undefined && isReleased(self, releases.approvalsOn);
 }
@@ -220,7 +256,7 @@ export async function legacyAssemblySheet(deps: DocumentDeps, id: string, file: 
  */
 export async function releasedBandsRules(deps: DocumentDeps, id: string, file: DesignVersionFile): Promise<'before-bands' | 'bands-1' | 'bands-2' | 'bands-3' | 'bands-4' | 'bands-5' | 'bands-6' | 'bands-7' | undefined> {
   if (file.release?.layout === 'bands-8') return undefined;
-  const releases = await designReleases(deps, deps.versions, id);
+  const releases = await releasesFor(deps, id);
   const self = releases.summaries.find((s) => s.rev === file.rev);
   if (self === undefined || !isReleased(self, releases.approvalsOn)) return undefined;
   const layout = file.release?.layout;
@@ -229,7 +265,7 @@ export async function releasedBandsRules(deps: DocumentDeps, id: string, file: D
 
 /** A saved revision's label, full and as a REV cell prints it (`Rev 3` → `3`). */
 export async function labelOf(deps: DocumentDeps, id: string, rev: number): Promise<{ label: string; short: string }> {
-  const label = (await designReleases(deps, deps.versions, id)).summaries.find((s) => s.rev === rev)?.label ?? `Rev ${rev}`;
+  const label = (await releasesFor(deps, id)).summaries.find((s) => s.rev === rev)?.label ?? `Rev ${rev}`;
   return { label, short: label.replace(/^Rev\s+/, '') };
 }
 
@@ -246,7 +282,7 @@ export async function loadRevision(deps: DocumentDeps, id: string, number: numbe
     design: frozen,
     // its sub-assemblies are pinned to saved versions: as frozen as it is
     db: await withDesignLibrary(deps, frozen, versionDb(file.definitions, live)),
-    drawing,
+    drawing: file.release !== undefined && file.release.hardware !== true ? { ...drawing, legacyHardware: true } : drawing,
     ...(photo === undefined ? {} : { photo }),
     target: number,
     version: file,
@@ -259,7 +295,7 @@ export async function loadRevision(deps: DocumentDeps, id: string, number: numbe
       const rules = await releasedBandsRules(deps, id, file);
       return rules === undefined ? {} : { legacyLayout: rules };
     })()),
-    ...(file.release === undefined ? {} : { release: { by: file.release.by, at: file.release.at } }),
+    ...(file.release === undefined ? {} : { release: file.release }),
     ...(policy.enabled ? { approvals: { ...(file.approval === undefined ? {} : { approval: file.approval }) } } : {}),
   };
 }
@@ -317,12 +353,10 @@ async function revisionRows(deps: DocumentDeps, id: string, target: 'working' | 
   if (deps.versions === undefined) return undefined;
   const rows: RevisionRow[] = [];
   try {
-    const labels = new Map((await designReleases(deps, deps.versions, id)).summaries.map((s) => [s.rev, s.label]));
-    for (const n of await deps.versions.revisions(id)) {
+    for (const file of (await releasesFor(deps, id)).summaries) {
+      const n = file.rev;
       if (typeof target === 'number' && n > target) break;
-      const file = await deps.versions.read(id, n);
-      if (file === undefined) continue;
-      rows.push({ rev: (labels.get(n) ?? String(n)).replace(/^Rev\s+/, ''), description: file.note.trim() === '' ? `Revision ${n}` : file.note.trim(), date: file.savedAt.slice(0, 10).replace(/-/g, '.'), by: file.savedBy });
+      rows.push({ rev: (file.label ?? String(n)).replace(/^Rev\s+/, ''), description: file.note.trim() === '' ? `Revision ${n}` : file.note.trim(), date: file.savedAt.slice(0, 10).replace(/-/g, '.'), by: file.savedBy });
     }
   } catch {
     // the table is a convenience: a version store that cannot be read prints the sheet without it
@@ -371,9 +405,9 @@ export function pdfHeaders(pdf: { renderer: string; fallback?: string } | undefi
 
 /** The hub's branding as drawing art for the sheets the server draws, as the browser registers it (`installBranding`). */
 export async function brandingOf(deps: DocumentDeps, db: Db): Promise<DrawingArt | undefined> {
-  if (deps.docs === undefined) return undefined;
+  if (deps.docs === undefined && db.drawingArt === undefined) return undefined;
   try {
-    const record = (await deps.docs.read(BRANDING_PATH)) as BrandingRecord | undefined;
+    const record = (await deps.docs?.read(BRANDING_PATH)) as BrandingRecord | undefined;
     // the typeface, and the drawing art the library holds as data (this hub's file and its packs')
     return brandingArt(await brandingView(record, deps.assets, { ...(deps.blob === undefined ? {} : { blob: deps.blob }), db }));
   } catch {
@@ -509,7 +543,7 @@ export async function renderContextOf(deps: DocumentDeps, id: string, file: Desi
     inputs: {
       drawing: file.drawing === undefined ? stableTag({ meta, photo }) : stableTag({ frozen: file.drawing }),
       branding: await readTag(async () => deps.docs?.read(BRANDING_PATH)),
-      engineering: await readTag(async () => effectiveTestDefaults(deps)),
+      engineering: await readTag(async () => frozenCriteria(file) ?? effectiveTestDefaults(deps)),
       approvalsOn: (await approvalPolicy(deps.docs)).enabled,
       pdfEngine: pdfEngineOf(deps) === undefined ? 'none' : 'browser',
       modules: modules.map((m) => `${m.id}@${m.version}`).sort(),
@@ -534,6 +568,10 @@ export function renderKeyOf(context: RenderContext, name: string): string {
     branding: context.inputs.branding,
     engineering: context.inputs.engineering,
     approvalsOn: context.inputs.approvalsOn,
+    // A pre-fix cached refusal stamp must never mask a recorded release, or omit fitted hardware.
+    ...(context.file.release !== undefined && (context.file.release.changeOrder !== undefined || (context.inputs.approvalsOn && context.file.approval?.state !== 'approved')) ? { releaseStamp: 2 } : {}),
+    ...(context.file.testCriteria !== undefined && context.file.drawing === undefined ? { frozenLimits: true } : {}),
+    ...(name.startsWith('documents/drawing.') && context.layout === 'bands-8' && context.file.release === undefined ? { hardware: true } : {}),
     pdfEngine: context.inputs.pdfEngine,
     modules: context.inputs.modules,
     // a label other than the plain `Rev <rev>` every version printed before labels existed: keys stored before stay the same
@@ -690,6 +728,7 @@ export async function handleDocumentRequest(method: string, parts: string[], que
     };
   }
   if (head !== 'designs' || id === undefined || (section !== 'documents' && section !== 'exports')) return undefined;
+  deps = documentRequest(deps);
   if (section === 'documents' && name === 'drawing' && rest.length === 1 && rest[0] === 'caveats') return caveatsRoute(method, id, query, deps);
   if (rest.length > 0 || name === undefined) return fail(404, `${parts.join('/')} is not part of the server API.`, `Try ${DOCUMENT_ROUTES.join('; ')}.`);
   if (method !== 'GET') return fail(405, `${method} is not something this address accepts.`, 'It answers GET.');
@@ -799,7 +838,9 @@ async function renderFor(deps: DocumentDeps, id: string, loaded: Loaded, section
   if (scaleText !== null && scaleText !== '' && scale === undefined) return refuse(fail(400, `scale must be a number or a ratio such as 0.5 or 1:2, between 1:100 and 10:1, not '${scaleText}'.`));
   const titleBlock = titleBlockParam(query);
   if (typeof titleBlock === 'object') return refuse(titleBlock);
-  const released = releaseMeta(loaded.drawing, loaded.target, loaded.approvals, loaded);
+  const captured = frozenCriteria(loaded.version);
+  const drawing = captured === undefined ? loaded.drawing : { ...loaded.drawing, test: captured };
+  const released = releaseMeta(drawing, loaded.target, loaded.approvals, loaded);
   // a revision released before the assembly illustration keeps its drawing as released (no assembly view, a BOM line per mold, no bond bars or grey shells)
   // a revision released before the three-band drawing keeps the one-band drawing and the BOM lines it was released with
   const meta =
@@ -808,7 +849,7 @@ async function renderFor(deps: DocumentDeps, id: string, loaded: Loaded, section
       : loaded.legacyLayout !== undefined
         ? { ...released, rules: loaded.legacyLayout }
         : released;
-  const orgDefaults = await effectiveTestDefaults(deps);
+  const orgDefaults = captured ?? await effectiveTestDefaults(deps);
 
   // a saved revision renders without proposals for unnumbered parts: those read today's numbers, not the revision's
   const revision = typeof loaded.target === 'number';
@@ -864,7 +905,7 @@ async function renderFor(deps: DocumentDeps, id: string, loaded: Loaded, section
     ...(loaded.photo === undefined ? {} : { photo: loaded.photo }),
     ...(typeof loaded.target === 'number' ? { revisionNumber: loaded.target } : {}),
     ...(loaded.target === 'working' ? { unreleased: true } : {}),
-    ...(loaded.approvals !== undefined && loaded.approvals.approval?.state !== 'approved' ? { unreleased: true, unreleasedLabel: 'UNAPPROVED' } : {}),
+    ...(loaded.release === undefined && loaded.approvals !== undefined && loaded.approvals.approval?.state !== 'approved' ? { unreleased: true, unreleasedLabel: 'UNAPPROVED' } : {}),
     ...(paper === null || paper === undefined ? {} : { paper }),
     ...(titleBlock === undefined ? {} : { titleBlock }),
     ...(variation === undefined ? {} : { variation }),

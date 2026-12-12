@@ -8,8 +8,8 @@
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 
-import { createCatalog, dataPath, fsCatalogSource, layeredCatalogSource } from '@wirehub/catalog';
-import { passThroughRuns, type CableDesign } from '@wirehub/model';
+import { createCatalog, loadDesign, dataPath, fsCatalogSource, layeredCatalogSource } from '@wirehub/catalog';
+import { passThroughRuns, continuousRuns, splitSegmentAtBreakout, removeBreakout, validateDesign, trace, reachedTerminal, type CableDesign } from '@wirehub/model';
 import { describe, expect, it } from 'vitest';
 
 import { baseExport, deriveBom, renderBuildSheet } from '../src/index.ts';
@@ -46,4 +46,48 @@ describe('a pass-through run', () => {
     expect(cut).toContain('1800 mm');
     expect(cut).not.toContain('left leg');
   });
+});
+
+function nested(): CableDesign {
+  const cable = structuredClone(loadDesign('dc-pigtail-lead'));
+  cable.instances.segments[0]!.lengthMm = 1000;
+  return splitSegmentAtBreakout(splitSegmentAtBreakout(cable, db, 'w1', { atMm: 400 }), db, 'w2', { atMm: 300 });
+}
+
+it('preserves both conductors and the full cut through successive splits, even after merging the first one', () => {
+  const cable = nested();
+  expect(validateDesign(cable, db).filter(i => i.severity === 'error')).toEqual([]);
+  for (const [pin, path] of [['1', 'red'], ['2', 'black']] as const) {
+    expect(reachedTerminal(trace(cable, db, { instance: 'j1', terminal: pin }), `w3:${path}@b`)).toBeDefined();
+  }
+  const line = deriveBom(cable, db).lines.find(l => l.category === 'wire')!;
+  expect(line.length?.mm).toBe(1000);
+  expect(line.provenance).toEqual(['w1', 'w2', 'w3']);
+  expect(baseExport('cut-list.csv')!.render(cable, db).body).toContain('1000,39.4,1,,w1 w2 w3');
+  expect(renderBuildSheet(cable, db, { depictions: false })).toContain('incl. 600 mm run out of the breakout (w2, w3)');
+  const merged = removeBreakout(cable, db, 'bk1');
+  expect(validateDesign(merged, db).filter(i => i.severity === 'error')).toEqual([]);
+  expect(deriveBom(merged, db).lines.find(l => l.category === 'wire')?.length?.mm).toBe(1000);
+});
+
+it('takes the longest parallel route, marks missing lengths unresolved and guards cycles', () => {
+  const cable = nested();
+  const first = cable.instances.breakouts![0]!;
+  const [, second, third] = cable.instances.segments;
+  second!.scope = ['red'];
+  third!.scope = ['red'];
+  cable.instances.breakouts![1]!.conductors = cable.instances.breakouts![1]!.conductors.filter(c => c.path === 'red');
+  cable.instances.segments.push({ id: 'w4', def: second!.def, lengthMm: 550, scope: ['black'] });
+  first.legs.push({ segment: 'w4', end: 'a' });
+  first.conductors.find(c => c.path === 'black')!.leg = 'w4';
+  expect(validateDesign(cable, db).filter(i => i.severity === 'error')).toEqual([]);
+  expect(deriveBom(cable, db).lines.find(l => l.category === 'wire')?.length?.mm).toBe(1000);
+  delete third!.lengthMm;
+  expect(deriveBom(cable, db).lines.find(l => l.category === 'wire')?.length).toBeUndefined();
+  expect(baseExport('cut-list.csv')!.render(cable, db).body).toContain(',,,1,,w1 w2 w3 w4');
+  expect(renderBuildSheet(cable, db, { depictions: false })).toContain('length TBD');
+  const cycle = nested();
+  cycle.instances.breakouts!.push({ id: 'loop', trunk: { segment: 'w3', end: 'b' }, legs: [{ segment: 'w1', end: 'a' }],
+    conductors: ['red', 'black'].map(path => ({ segment: 'w3', path, fate: 'through', leg: 'w1' })) });
+  expect(continuousRuns(cycle, db).get('w1')?.unknown).toBe(true);
 });

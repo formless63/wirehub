@@ -41,7 +41,7 @@ Get a new hub from empty to usable.
 
 Decide who can do what, and give software its own limited keys.
 
-**When to use it.** Adding a colleague, an integration or an agent.
+**When to use it.** Adding a colleague or an integration.
 
 **Steps: people**
 
@@ -53,7 +53,7 @@ Decide who can do what, and give software its own limited keys.
 **Steps: API tokens**
 
 1. Any person opens **API tokens**: the Account menu (their initials, top right) › **API tokens** (`/account/tokens`). A token acts as that person, with that person's role.
-2. Fill **For** (a name), tick the scopes, optionally set a **Write budget** (1 to 10 000 writes) and **Expires after** (1 hour, 8 hours, 1 day, 7 days, the default, 30 days or 90 days), then **Create token**. The secret is shown once, with a ready-made MCP command.
+2. Fill **For** (a name), tick the scopes, optionally set a **Write budget** (1 to 10 000 writes) and **Expires after** (1 hour, 8 hours, 1 day, 7 days, the default, 30 days or 90 days), then **Create token**. The secret is shown once.
 3. **Revoke** ends it; the next request is refused. The list shows when each was last used and how many writes it has made.
 
 | Scope box | Lets the token |
@@ -61,13 +61,13 @@ Decide who can do what, and give software its own limited keys.
 | **Read (always)** (`read`; shown ticked and fixed) | read everything its person can read; tick nothing else for a read-only token |
 | **Change the catalog** (`catalog:write`) | write what the person can write: records, designs, revisions, releases, batches |
 | **Write imported documents** (`imports`) | write module documents |
-| **Draft work (agents)** (`drafts:write`) | create and edit working designs and library items, run jobs; never delete, save versions, release or publish |
-| **Tool runs (agents)** (`tools:run`) | start board outputs, enclosure, firmware, slicing and device exports; changes no records |
+| **Draft work** (`drafts:write`) | create and edit working designs and library items, run jobs; never delete, save versions, release or publish |
+| **Tool runs** (`tools:run`) | start board outputs, enclosure, firmware, slicing and device exports; changes no records |
 | **CAD publish** (`imports:write`) | publish reviewed CAD revisions only |
 
 **What the system checks.** A viewer's token cannot write. Repeated refused tokens are rate-limited and raise an alert. Creating a token raises an alert too, and no token value ever appears in one.
 
-**Related.** [Agents through MCP](../integrations-and-agents/#agents-through-mcp), [Pair a business system](../integrations-and-agents/#pair-a-business-system).
+**Related.** [Pair a business system](../integrations/#pair-a-business-system).
 
 ## Backup, restore and upgrade {#backup-restore-and-upgrade}
 
@@ -123,4 +123,4 @@ What each Settings section is for, in the order they appear.
 
 **What the system checks.** Sign-in, notification, integration and webhook settings are owner-only everywhere, including exports and history. Secrets are write-only and encrypted.
 
-**Related.** [Pair a business system](../integrations-and-agents/#pair-a-business-system). Reference: [Required processes](../reference/processes/), [Validation rules](../reference/validation-rules/), [Part numbers](../reference/part-numbers/), [Webhooks](../reference/webhooks/).
+**Related.** [Pair a business system](../integrations/#pair-a-business-system). Reference: [Required processes](../reference/processes/), [Validation rules](../reference/validation-rules/), [Part numbers](../reference/part-numbers/), [Webhooks](../reference/webhooks/).

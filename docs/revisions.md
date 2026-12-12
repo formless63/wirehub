@@ -117,6 +117,21 @@ A revision's model is kept by content address: stored models stay with the hub's
 are detached from the record, so an old revision still shows its model unless someone deletes that
 stored model (the revision then lists it as missing).
 
+## Recover an unsaved design
+
+Studio keeps unsaved design edits in this browser, scoped to your account. After a reload,
+open **Designs** and choose a design under **Recover drafts**. Open **Saved → Your draft**
+to compare your edits with the current saved design.
+
+- Choose **Restore draft** to resume editing. If the saved design changed, review the
+  differences first and choose **Use mine as draft** to keep your copy. Check for edits
+  you want to carry over from the saved design before choosing **Save**.
+- Choose **Discard draft** and confirm to remove the local copy. If the design is gone
+  from the server, this may remove your only copy.
+
+Signing out clears your local design drafts from this browser. Choose **Stay** to save
+work first. If Studio warns that edits are kept in this tab only, save before closing it.
+
 ## Design versions: release and labels
 
 A design's saved version is released deliberately: **Release…** on its page (approvals off; an

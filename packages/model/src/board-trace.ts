@@ -30,7 +30,6 @@
  */
 
 import { boardBuildOf, boardPartsOf, componentCategory } from './board-parts.ts';
-import { linkElements } from './link-elements.ts';
 import {
   findComponent,
   findPcba,
@@ -44,7 +43,7 @@ import {
   type PcbaNetPart,
   type TerminalRef,
 } from './model.ts';
-import { buildGraph, type EdgeKind } from './nets.ts';
+import { buildGraph, linkDisputes, type EdgeKind } from './nets.ts';
 import { flattenSubassemblies, hasSubassemblies } from './subassemblies.ts';
 import { resolveTerminal, terminalKey, type ResolvedTerminal } from './validate.ts';
 
@@ -84,6 +83,8 @@ export type TraceFindingKind = 'active' | 'unknown' | 'contradiction' | 'open';
 export interface TraceFinding {
   kind: TraceFindingKind;
   code: string;
+  /** Conflicting terminal keys, if a board link is disputed. */
+  disputed?: [string, string];
   /** the board or component instance */
   instance?: string;
   ref?: string;
@@ -299,30 +300,11 @@ export function traceConductor(design: CableDesign, db: Db, from: TerminalRef): 
     }
     // declared facts against the board file
     for (const link of board.def.internalLinks) {
-      const a = netlist.terminals[link.from];
-      const b = netlist.terminals[link.to];
-      const elements = linkElements(link);
-      if (elements.length === 0 && a !== undefined && b !== undefined && a !== b) {
+      for (const { code, message, ref } of linkDisputes(id, board.def, link)) {
         contradictions.push({
-          kind: 'contradiction',
-          code: 'trace-declared-copper-split',
-          instance: id,
-          message: `${id}: ${board.def.id} declares ${link.from}–${link.to} as plain copper, but its board file puts them on different nets (${a}, ${b}).`,
-          hops: [],
+          kind: 'contradiction', code, message, instance: id, ...(ref === undefined ? {} : { ref }), hops: [],
+          disputed: [terminalKey({ instance: id, terminal: link.from }), terminalKey({ instance: id, terminal: link.to })],
         });
-      }
-      for (const element of elements) {
-        const part = element.designator === undefined ? undefined : netlist.parts.find((p) => p.ref === element.designator);
-        if (part?.dnp === true) {
-          contradictions.push({
-            kind: 'contradiction',
-            code: 'trace-declared-through-dnp',
-            instance: id,
-            ref: part.ref,
-            message: `${id}: ${board.def.id} declares ${link.from}–${link.to} through ${part.ref}, but its board file marks ${part.ref} do-not-populate.`,
-            hops: [],
-          });
-        }
       }
     }
   }
@@ -405,6 +387,7 @@ export function traceConductor(design: CableDesign, db: Db, from: TerminalRef): 
   const findingList = [...[...findings.entries()].sort(([x], [y]) => (x < y ? -1 : x > y ? 1 : 0)).map(([, f]) => f)];
   const touched = new Set([...reached.flatMap((r) => r.hops), ...findingList.flatMap((f) => f.hops)].map((h) => h.instance).filter((i): i is string => i !== undefined));
   touched.add(start.instance);
+  for (const end of reached) if (end.terminal.instanceKind === 'pcba') touched.add(end.terminal.instance);
   for (const c of contradictions) if (touched.has(c.instance ?? '')) findingList.push(c);
 
   const views = new Map<string, BoardTraceView>();

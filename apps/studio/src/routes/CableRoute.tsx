@@ -22,6 +22,7 @@ import { versionDb, type CableDesign } from '@wirehub/model';
 import { toast } from 'sonner';
 
 import { cableRoute, type CableSearch, type CableView } from '../router.tsx';
+import { DraftReview } from '../design-draft-review.tsx';
 import { useStudio } from '../studio-context.tsx';
 import { designKey, designsKey, type DesignsQueryData } from '../queries.ts';
 import { NotFoundView } from '../shell/NotFoundView.tsx';
@@ -32,6 +33,8 @@ import { depictionDefsOf } from '../depictions.browser.ts';
 import { approvalsOf, getVersion, listVersions, loadVersionArt, revisionRow } from '../versions.browser.ts';
 import { versionDepictionSource } from '../depictions.browser.ts';
 import { useVersionListing } from '../versions/shared.tsx';
+import { revisionSidecar } from '../versions/frozen-drawing.ts';
+import { VersionsPanel } from '../versions/VersionsPanel.tsx';
 import { VersionView } from '../versions/VersionView.tsx';
 import { EditLockScope } from '../locks/EditLockScope.tsx';
 import { designRecord } from '../locks/records.ts';
@@ -300,9 +303,10 @@ export function CableRoute(): JSX.Element {
               const out = await getVersion(id, rev);
               if (!out.ok) return undefined;
               // a saved revision prints with the artwork it was saved with
-              const art = await loadVersionArt(id, out.value);
+              const [art, drawing] = await Promise.all([loadVersionArt(id, out.value), revisionSidecar(out.value)]);
               return {
                 design: out.value.design,
+                drawing,
                 // the designs it places, pinned to their own saved versions
                 db: await withAssemblyLibrary(versionDb(out.value.definitions, db), out.value.design),
                 depictions: versionDepictionSource(art.own, art.covered, studio.depictions),
@@ -369,11 +373,23 @@ export function CableRoute(): JSX.Element {
     return <div className="flex h-full items-center justify-center text-sm text-faint"><h1 className="cs-ui-sr">Design</h1>Loading…</div>;
   }
 
+  const review = phone || studio.me?.role === 'viewer' || !studio.draftReview ? null : (
+    <DraftReview key={id} onDiscardGone={() => {
+      queryClient.removeQueries({ queryKey: designKey(id) });
+      void navigate({ to: '/cables' });
+    }} />
+  );
+  if (review && studio.draftReview?.pending) return review;
+
   // edit locks: the cable, its drawing and its documents are one record
   return (
     <EditLockScope record={designRecord(id)} keepsDraft={keepsDraft}>
     <div className="flex h-full min-h-0 flex-col">
     <h1 className="cs-ui-sr">{studio.design.label}</h1>
+    {review}
+    {search.panel && <VersionsPanel key={search.panel} id={id} open section={search.panel} onOpenChange={(open) => {
+      if (!open) void navigate({ to: '/cables/$id', params: { id }, search: { ...search, panel: undefined }, replace: true });
+    }} />}
     {studio.gone ? (
       <DesignGoneBanner
         design={studio.design}
@@ -387,9 +403,13 @@ export function CableRoute(): JSX.Element {
       />
     ) : null}
     {/* one strip above the canvas: Build (expands), Used in, and the cover at the end */}
-    <BuildPanel key={id} design={id} readOnly={phone || studio.me?.role === 'viewer'}
+    {search.invalidPlan ? <div role="alert" className="px-3 py-1 text-xs text-warn">
+      Incomplete build link. <Link to="/products" search={{ tab: 'lineup' }} className="underline">Choose the variant again</Link>
+    </div> : <BuildPanel key={`${id}:${search.planQty}:${search.planRev}:${search.planProduct}:${search.planVariant}`} design={id} planQty={search.planQty} planRev={search.planRev}
+      planProduct={search.planProduct} planVariant={search.planVariant}
+      dirty={studio.dirtyIds.includes(id)} readOnly={phone || studio.me?.role === 'viewer'}
       lead={<UsedInPanel id={id} inline />}
-      end={phone || (search.view !== 'build' && search.view !== 'schematic') ? undefined : <DesignCoverAction id={id} label={studio.design.label} dirty={studio.dirtyIds.includes(id)} canEdit={studio.me?.role !== 'viewer'} inline />} />
+      end={phone || (search.view !== 'build' && search.view !== 'schematic') ? undefined : <DesignCoverAction id={id} label={studio.design.label} dirty={studio.dirtyIds.includes(id)} canEdit={studio.me?.role !== 'viewer'} inline />} />}
     <div className="min-h-0 flex-1">
     {phone && search.view === 'build' ? (
       <PhoneDesignSummary design={studio.design} db={studio.db} id={id} />

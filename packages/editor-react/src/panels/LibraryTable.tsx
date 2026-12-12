@@ -48,6 +48,7 @@ export interface LibraryTableProps {
   empty: ReactNode;
   /** rows shown / total, reported up for the count */
   onCount?: (shown: number, total: number) => void;
+  onSingleMatch?: (id: string | undefined) => void;
   /** the host's own tools at the start of the filter bar (search, New …) */
   lead?: ReactNode;
 }
@@ -112,7 +113,10 @@ export function LibraryTable(props: LibraryTableProps): JSX.Element {
   const rangeColumns = columns.filter((c) => c.range !== undefined && attributeShown(c));
   const shownRows = useMemo(() => sortRows(filterRows(rows, query, facets, ranges).filter((r) => pack === undefined || r.pack?.pack === pack), sort), [rows, query, facets, ranges, sort, pack]);
   const onCount = props.onCount;
+  const single = shownRows.length === 1 ? shownRows[0]?.id : undefined;
   useEffect(() => onCount?.(shownRows.length, rows.length), [onCount, shownRows.length, rows.length]);
+  const onSingleMatch = props.onSingleMatch;
+  useEffect(() => onSingleMatch?.(single), [onSingleMatch, single]);
   const anyFacet = Object.values(facets).some((v) => v.length > 0) || Object.keys(ranges).length > 0;
   // the open record's row stays in view (a deep link, a palette jump, the list narrowing beside a record)
   const rootRef = useRef<HTMLDivElement>(null);
@@ -131,7 +135,7 @@ export function LibraryTable(props: LibraryTableProps): JSX.Element {
       id: column.id,
       header: column.header,
       ...(column.title === undefined ? {} : { title: column.title }),
-      width: column.width,
+      ...(props.compact ? {} : { width: column.width }),
       ...(column.fixed === true ? { fixed: true } : {}),
       ...(column.hiddenByDefault === true ? { defaultHidden: true } : {}),
       ...(column.numeric === true ? { numeric: true } : {}),
@@ -150,7 +154,7 @@ export function LibraryTable(props: LibraryTableProps): JSX.Element {
       },
       ...own,
     ];
-  }, [columns, pick, marker]);
+  }, [columns, pick, marker, props.compact]);
 
   const dataSort: DataSort | undefined = sort === undefined ? undefined : { id: sort.column, dir: sort.dir };
   const facetChips = facetColumns.map((column) => {
@@ -225,6 +229,7 @@ export function LibraryTable(props: LibraryTableProps): JSX.Element {
         card={(row) => (
           <div className="cs-lt-card">
             <span className="cs-lt-card-head">
+              {pick && <Checkbox aria-label={`compare ${row.label}`} checked={pick.ids.includes(row.id)} onCheckedChange={() => pick.toggle(row.id)} />}
               <span className="cs-lt-mono">{row.cells['pn']?.text || '—'}</span>
               <strong>{row.label}</strong>
             </span>

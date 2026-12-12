@@ -13,6 +13,8 @@
  * transaction.
  */
 
+import { recoverInterruptedGroups } from '../atomic-write.ts';
+
 let tail: Promise<void> = Promise.resolve();
 
 export async function withWriteLock<T>(fn: () => Promise<T>): Promise<T> {
@@ -23,6 +25,7 @@ export async function withWriteLock<T>(fn: () => Promise<T>): Promise<T> {
   });
   await previous;
   try {
+    recoverInterruptedGroups();
     return await fn();
   } finally {
     release();

@@ -81,6 +81,7 @@ const SUMMARIES: Readonly<Record<string, string>> = {
   'POST /api/changes': 'Open a change order or a deviation',
   'GET /api/changes/:number': 'One change order with its items and thread',
   'POST /api/batch': 'Several writes as one change set, or none',
+  'GET /api/imports/cad/receipts/:id': 'Read an accepted CAD item by its receipt hash',
   'POST /api/imports/cad': 'Publish CAD output as items (docs/cad-publish.md)',
   'GET /api/products': 'Product families',
   'GET /api/lineup': 'Every product variant as a row',

@@ -21,7 +21,9 @@ import {
 } from '@wirehub/model';
 import { useState, type JSX } from 'react';
 
-import { Choice, Field } from './fields.tsx';
+import { useIntegrationDetails } from '../integration-details.ts';
+import { sourceLabel } from './source-label.ts';
+import { Choice, Field, ImportedReference } from './fields.tsx';
 
 const MASS_UNITS = Object.keys(MASS_UNIT_GRAMS) as MassUnit[];
 const PER_UNITS = Object.keys(PER_LENGTH_METRES) as PerLengthUnit[];
@@ -47,6 +49,11 @@ function MassBox(props: {
   const perArg = props.perLength ? per : undefined;
   const [text, setText] = useState(() => shown(props.figure, 'g', perArg));
   const [src, setSrc] = useState(props.src ?? '');
+  const visible = sourceLabel(src, useIntegrationDetails());
+  const changeSource = (next: string) => {
+    setSrc(next);
+    if (props.figure !== undefined) props.onChange(props.figure, next.trim() === '' ? undefined : next.trim());
+  };
   const value = readNumber(text);
   const commit = (next: string, u: MassUnit, p: PerLengthUnit, source: string): void => {
     const n = readNumber(next);
@@ -76,16 +83,13 @@ function MassBox(props: {
       />
       <Choice label="Unit" value={unit} onChange={(u) => reshow(u as MassUnit, per)} choices={MASS_UNITS.map((u) => ({ value: u, label: u }))} />
       {props.perLength ? <Choice label="Per" value={per} onChange={(p) => reshow(unit, p as PerLengthUnit)} choices={PER_UNITS.map((p) => ({ value: p, label: p }))} /> : null}
-      <Field
+      {visible !== src ? <ImportedReference label="Mass source" value={visible} onChange={changeSource} /> : <Field
         label="Mass source"
         say="Where the figure came from: a datasheet weight, a bench weighing."
         value={src}
-        onChange={(next) => {
-          setSrc(next);
-          if (props.figure !== undefined) props.onChange(props.figure, next.trim() === '' ? undefined : next.trim());
-        }}
+        onChange={changeSource}
         placeholder="datasheet · weighed"
-      />
+      />}
     </div>
   );
 }

@@ -178,6 +178,9 @@ export function testSpecToMarkdown(spec: TestSpec, parameters?: ResolvedTestPara
   out.push(facts([`\`${spec.designId}\``, spec.productRef]));
   out.push('');
   out.push(summaryLine(spec));
+  for (const issue of spec.issues) {
+    if (issue.code.startsWith('trace-declared-') || issue.code === 'probe-unresolved') out.push('', `> Unresolved · ${issue.message}`);
+  }
 
   if (parameters !== undefined) {
     out.push('');
@@ -228,7 +231,7 @@ export function testSpecToMarkdown(spec: TestSpec, parameters?: ResolvedTestPara
 
   if (spec.openChecks.length > 0) {
     out.push('');
-    out.push('## Deliberate open circuits — do not "fix" these');
+    out.push('## Unused pins and cutbacks');
     out.push('');
     out.push(markdownTable(OPEN_HEADERS, spec.openChecks.map(openRow)));
   }
@@ -287,6 +290,9 @@ export function testSpecToHtml(spec: TestSpec, parameters?: ResolvedTestParamete
   parts.push('<h2 class="cs-section__h">Continuity &amp; test spec</h2>');
   parts.push(`<p class="cs-meta">${escapeHtml(summaryLine(spec))}</p>`);
 
+  for (const issue of spec.issues) {
+    if (issue.code.startsWith('trace-declared-') || issue.code === 'probe-unresolved') parts.push(`<p class="cs-hazard">Unresolved · ${escapeHtml(issue.message)}</p>`);
+  }
   if (parameters !== undefined) {
     parts.push('<h3 class="cs-section__h3">Test parameters</h3>');
     parts.push(htmlTable('cs-table cs-table--parameters', PARAMETER_HEADERS, testParameterLines(parameters)));
@@ -330,7 +336,7 @@ export function testSpecToHtml(spec: TestSpec, parameters?: ResolvedTestParamete
   }
 
   if (spec.openChecks.length > 0) {
-    parts.push('<h3 class="cs-section__h3">Deliberate open circuits — do not &ldquo;fix&rdquo; these</h3>');
+    parts.push('<h3 class="cs-section__h3">Unused pins and cutbacks</h3>');
     parts.push(htmlTable('cs-table cs-table--opens', OPEN_HEADERS, spec.openChecks.map(openRow)));
   }
 

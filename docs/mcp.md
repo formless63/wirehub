@@ -8,10 +8,10 @@ runs, batches and change sets. No AI service runs inside WireHub, and none is ne
 
 ## Connect
 
-1. In WireHub open **Account › API tokens** (`/account/tokens`) and create a token for the agent.
-   For an agent doing a bounded piece of work, tick **draft work only** (scope `drafts:write`),
+1. Enable **Integration details** in **My account** to see the client setup command. Open **Account › API tokens** (`/account/tokens`) and create a token for the agent.
+   For an agent doing a bounded piece of work, tick **Draft work** (scope `drafts:write`),
    give it a **write budget** and a short expiry (1 or 8 hours). For an agent that runs tools
-   (board outputs, enclosures, firmware, slicing, device exports), tick **tool runs only** (scope
+   (board outputs, enclosures, firmware, slicing, device exports), tick **Tool runs** (scope
    `tools:run`), alone or with draft work. The token is shown once.
 2. Point the client at `https://<your hub>/api/mcp` with the header
    `Authorization: Bearer <token>`.
@@ -106,7 +106,7 @@ Resources: `wirehub://guide` (how the tools fit together) and `wirehub://designs
   spent, writes are refused and reads keep working. The token list shows writes used.
 - **Every change is reviewable and reversible.** Each committed write is a change set in
   **History**, attributed to the token's person; any record can be restored from there. All of a
-  token's change sets form one **agent checkpoint** (History › Agent, or `whoami`'s `checkpoint`):
+  token's change sets form one **token checkpoint** (History › Who, or `whoami`'s `checkpoint`):
   a person reviews them together and **undoes them together** in one new change set — unless
   someone else changed one of those records since, in which case nothing is undone and the page
   names the record. The agent's own token cannot undo (it is not draft work). Revoke the

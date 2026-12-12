@@ -490,7 +490,7 @@ overwrites them (Traefik and Caddy do by default) leaves one entry,
 which is the one read; one that appends must be counted in the hops. Bad API tokens have their own budget: 10 refusals a minute, then
 15 minutes of refusals.
 
-**Scripts and agents** use the same API with a personal API token (the key
+**Integrations** use the same API with a personal API token (the key
 icon in the rail; `/account/tokens`): a token acts as the person who made it,
 with the scopes they chose, for 1 to 90 days, and is shown once.
 
@@ -649,10 +649,10 @@ never rewritten, and a restore can itself be restored. The same is under
 version recorded earlier states (migration 0017) show what they changed but
 may lack their "before".
 
-**Agent checkpoints.** Every change made with a personal API token (an
-agent working over MCP, a script) records the token. History's **Agent**
+**Token checkpoints.** Every change made with a personal API token
+records the token. History's **Who**
 filter shows one token's changes as one checkpoint: the records it changed
-and **Undo this agent's work**, which brings them all back to how they were
+and **Undo these changes**, which brings them all back to how they were
 before its first change — records it created are deleted, list entries and
 build files go back, and Explore's kept explorations and picks return — as one
 new change set. If anyone else changed one of those records since, nothing is undone and

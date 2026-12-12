@@ -44,7 +44,7 @@ import {
   hasSubassemblies,
   humanizeNote,
   kitsContaining,
-  passThroughRuns,
+  continuousRuns,
   placedDesign,
   validateDesign,
   wireEndsOf,
@@ -384,7 +384,7 @@ export function deriveBom(design: CableDesign, db: Db, options: BomOptions = {})
   const gapOnce = (gap: string): void => {
     if (!gaps.includes(gap)) gaps.push(gap);
   };
-  const runs = passThroughRuns(design, db);
+  const runs = continuousRuns(design, db);
   const componentNotes = new Map<string, string[]>();
   const segmentOf = (id: string) => design.instances.segments.find((s) => s.id === id)!;
   const connectorOf = (id: string) => design.instances.connectors.find((c) => c.id === id)!;
@@ -398,16 +398,15 @@ export function deriveBom(design: CableDesign, db: Db, options: BomOptions = {})
         for (const id of fold.instances) {
           const instance = segmentOf(id);
           const wire = findWire(db, instance.def);
-          const own = runs.filter((r) => r.trunk === instance.id);
-          if (own.length > 0) {
-            const lengths = own.map((r) => r.lengthMm);
-            const ids = own.map((r) => r.segment).join(', ');
+          const own = runs.get(instance.id);
+          if (own !== undefined && own.ids.length > 0) {
+            const ids = own.ids.join(', ');
             let text: string;
-            if (instance.lengthMm !== undefined && lengths.every((l): l is number => l !== undefined)) {
-              text = `incl. ${Math.max(...lengths)} mm run out of the breakout (${ids})`;
+            if (own.longestMm !== undefined) {
+              text = `incl. ${own.longestMm} mm run out of the breakout (${ids})`;
             } else {
               text = `plus the runs out of the breakout (${ids}), length TBD`;
-              gaps.push(`segment ${instance.id}: the runs out of breakout ${own[0]!.breakout} (${ids}) have no length — the ${wire === undefined ? instance.def : wireDisplayName(db, instance.def)} cut is ${instance.lengthMm ?? '?'} mm plus the longest run`);
+              gaps.push(`segment ${instance.id}: check missing lengths or circular runs (${own.missing.join(', ')}) before cutting ${wire === undefined ? instance.def : wireDisplayName(db, instance.def)}`);
             }
             if (id === first) runText = text;
           }

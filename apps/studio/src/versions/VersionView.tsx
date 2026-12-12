@@ -10,14 +10,15 @@
  * "New version from this" replaces the working copy with this revision.
  */
 
-import { useNavigate } from '@tanstack/react-router';
+import { Link, useNavigate } from '@tanstack/react-router';
 import { useQueryClient } from '@tanstack/react-query';
 import { IconArrowLeft, IconFileZip, IconGitBranch, IconListDetails, IconLock, IconLockOpen, IconPhotoExclamation } from '@tabler/icons-react';
-import { CableEditor, Select, type DocumentRelease, type DocumentReport, type EditorView } from '@wirehub/editor-react';
+import { authorLabel, useIntegrationDetails, Button, CableEditor, Select, type DocumentRelease, type DocumentReport, type EditorView } from '@wirehub/editor-react';
 import { DESIGN_VERSION_FORMAT, versionDb, type CableDesign, type ReleaseBump } from '@wirehub/model';
 import { useCallback, useEffect, useMemo, useState, type JSX } from 'react';
 import { toast } from 'sonner';
 
+import { BuildPanel } from '../inventory/BuildPanel.tsx';
 import { documentFactsFor } from '../catalog.browser.ts';
 import { editorExtensions } from '../modules/slots.tsx';
 import { useModules } from '../modules/ModulesContext.tsx';
@@ -31,7 +32,9 @@ import { PLAIN_BUTTON, PRIMARY_BUTTON, TEXT_INPUT, useVersionFile, useVersionLis
 import { InputsPanel, useVersionInputs } from './InputsPanel.tsx';
 import { DevicePane } from '../devices/DevicePane.tsx';
 import { versionPackageHref } from '../repro/repro.browser.ts';
-import { frozenDrawings } from './frozen-drawing.ts';
+import { releaseReview } from './readiness.ts';
+import { VersionsPanel } from './VersionsPanel.tsx';
+import { frozenDrawings, revisionSidecar } from './frozen-drawing.ts';
 
 type Step = ApprovalStep | 'release';
 
@@ -59,6 +62,7 @@ export function VersionView(props: {
 }): JSX.Element {
   const { id, rev } = props;
   const studio = useStudio();
+  const details = useIntegrationDetails();
   const modules = useModules();
   // the modules' panels and exporters, over the revision's own design and frozen definitions (read-only while it is locked)
   const navigate = useNavigate();
@@ -87,8 +91,11 @@ export function VersionView(props: {
   const [edited, setEdited] = useState<CableDesign>();
   const [busy, setBusy] = useState(false);
   const [artReady, setArtReady] = useState<string>();
+  const [planning, setPlanning] = useState(false);
   const [inputsOpen, setInputsOpen] = useState(false);
-  const inputs = useVersionInputs(id, rev);
+  const [changesOpen, setChangesOpen] = useState(false);
+  const checks = useVersionInputs(id, rev);
+  const inputs = checks.isError ? undefined : checks.data;
 
   const db = useMemo(() => (file === undefined ? undefined : versionDb(file.definitions, studio.db)), [file, studio.db]);
   // the designs the revision places (pinned to their saved versions), fetched by the editor
@@ -96,7 +103,8 @@ export function VersionView(props: {
   const documentFacts = useMemo(() => documentFactsFor(), []);
   // its drawing details as saved with it (a version saved before they were frozen reads today's)
   const frozen = file?.drawing;
-  const drawings = useMemo(() => (frozen === undefined ? studio.drawings : frozenDrawings(studio.drawings, frozen, rev)), [frozen, studio.drawings, rev]);
+  const criteria = file?.testCriteria ?? file?.release?.archive?.testCriteria ?? file?.approval?.archive?.testCriteria;
+  const drawings = useMemo(() => frozenDrawings(studio.drawings, frozen, rev, criteria), [frozen, studio.drawings, rev, criteria]);
   const locked = file?.unlocked === undefined;
   const editorKey = file === undefined ? '' : `${id}@${rev}#${file.history.length}`;
 
@@ -131,9 +139,10 @@ export function VersionView(props: {
       load: async (other) => {
         const out = await getVersion(id, other);
         if (!out.ok) return undefined;
-        const otherArt = await loadVersionArt(id, out.value);
+        const [otherArt, drawing] = await Promise.all([loadVersionArt(id, out.value), revisionSidecar(out.value)]);
         return {
           design: out.value.design,
+          drawing,
           // the designs it places, pinned to their own saved versions
           db: await withAssemblyLibrary(versionDb(out.value.definitions, studio.db), out.value.design),
           depictions: versionDepictionSource(otherArt.own, otherArt.covered, studio.depictions),
@@ -264,6 +273,9 @@ export function VersionView(props: {
   const artChanged = file.artworkChanged ?? [];
   const summary = listing?.revisions.find((r) => r.rev === rev);
   const released = summary?.released === true;
+  const review = releaseReview(file, listing, inputs);
+  const archive = file.release?.archive ?? file.approval?.archive;
+  const order = file.release?.changeOrder;
   const semver = listing?.working.labelScheme === 'semver';
   // release and working targets are recorded on versions saved since they existed; older ones keep their meaning
   const recordable = file.format === DESIGN_VERSION_FORMAT && !released && listing !== undefined;
@@ -278,31 +290,31 @@ export function VersionView(props: {
       >
         {locked ? <IconLock size={14} className="shrink-0 text-accent" /> : <IconLockOpen size={14} className="shrink-0 text-warn" />}
         <span className="shrink-0 font-mono text-xs font-semibold" title={`Saved version ${rev}`} data-testid="version-label">{summary?.label ?? `Rev ${rev}`}</span>
-        {released && listing?.working.approvals !== true ? (
-          <span className="shrink-0 rounded-sm bg-accent-soft px-1.5 text-2xs font-semibold text-ok" title={file.release === undefined ? 'Saved before release was a recorded step: it counts as released' : `Released by ${file.release.by} ${shortTime(file.release.at)}${file.release.comment === undefined ? '' : `: ${file.release.comment}`}`} data-testid="released-badge">
-            released
+        {released && (listing?.working.approvals !== true || order !== undefined || file.approval?.state !== 'approved') ? (
+          <span className="shrink-0 rounded-sm bg-accent-soft px-1.5 text-2xs font-semibold text-ok" title={file.release === undefined ? 'Saved before release was a recorded step: it counts as released' : `Released by ${authorLabel(file.release.by, details)} ${shortTime(file.release.at)}${file.release.comment === undefined ? '' : `: ${file.release.comment}`}`} data-testid="released-badge">
+            released{order === undefined ? null : <> · <Link to="/changes/$number" params={{ number: order }} className="underline">{order}</Link></>}
           </span>
         ) : null}
         {locked ? (
           <span className="flex min-w-0 flex-1 items-center gap-1.5 text-dim">
             <span className="shrink-0">{shortTime(file.savedAt)}</span>
-            <span className="shrink-0">· {file.savedBy}</span>
+            <span className="shrink-0">· {authorLabel(file.savedBy, details)}</span>
             <span className="min-w-0 truncate text-ink" title={file.note}>
               · {file.note}
             </span>
-            {listing?.working.approvals !== true ? null : (
+            {listing?.working.approvals !== true || (released && (order !== undefined || file.approval?.state !== 'approved')) ? null : (
               <span
                 data-testid="approval-badge"
                 className={`shrink-0 rounded-sm px-1.5 text-2xs font-semibold ${file.approval?.state === 'approved' ? 'bg-accent-soft text-ok' : file.approval?.state === 'rejected' ? 'text-err' : 'text-warn'}`}
-                title={file.approval === undefined ? 'Not submitted for approval' : `${file.approval.state} by ${file.approval.by}: ${file.approval.comment}`}
+                title={file.approval === undefined ? 'Not submitted for approval' : `${file.approval.state} by ${authorLabel(file.approval.by, details)}: ${file.approval.comment}`}
               >
-                {file.approval === undefined ? 'draft' : file.approval.state === 'approved' ? `approved by ${file.approval.by}` : file.approval.state}
+                {file.approval === undefined ? 'draft' : file.approval.state === 'approved' ? `approved by ${authorLabel(file.approval.by, details)}` : file.approval.state}
               </span>
             )}
           </span>
         ) : (
           <span className="min-w-0 flex-1 truncate text-warn" title={file.unlocked?.reason}>
-            Unlocked by {file.unlocked?.by}: {file.unlocked?.reason}
+            Unlocked by {authorLabel(file.unlocked?.by ?? '', details)}: {file.unlocked?.reason}
           </span>
         )}
         {artChanged.length === 0 ? null : (
@@ -321,6 +333,7 @@ export function VersionView(props: {
           data-testid="version-inputs-button"
         >
           <IconListDetails size={13} /> Inputs
+          {released ? null : <span className="text-dim">· {checks.isPending ? 'Checking…' : review.label}</span>}
           {inputs === undefined || inputs.stale === 0 ? null : (
             <span className="rounded-sm bg-raised px-1 font-semibold text-warn" data-testid="version-stale-count">
               {inputs.stale} changed since
@@ -330,14 +343,19 @@ export function VersionView(props: {
             <span className="text-faint">· {inputs.findings.length} finding{inputs.findings.length === 1 ? '' : 's'}</span>
           )}
         </button>
+        {locked ? <Button size="xs" variant="ghost" onClick={() => setPlanning(true)}>Plan build</Button> : null}
+        {planning ? <BuildPanel design={id} readOnly={me?.role === 'viewer'} planRev={rev} dirty={dirtyStudio} dismiss={() => setPlanning(false)} /> : null}
         <a
           href={versionPackageHref(id, rev)}
           download
           className="flex shrink-0 items-center gap-1 px-1 text-2xs text-dim no-underline hover:text-ink"
-          title="Download a package: this version, its inputs, documents and tool outputs, with a manifest of hashes and verify.py to check it offline"
+          title={archive === undefined
+            ? released ? 'Regenerate documents for this older release. No issued ZIP was recorded.' : 'Download this version, inputs, documents and tool outputs for offline verification'
+            : `Download the exact package issued at release. SHA-256 ${archive.sha256}. ${archive.missing} unavailable entries listed in manifest.json.`}
           data-testid="version-package"
         >
-          <IconFileZip size={13} /> Package
+          <IconFileZip size={13} /> {archive !== undefined ? 'Issued ZIP' : released ? 'Regenerated ZIP' : 'Package'}
+          {archive !== undefined && archive.missing > 0 ? <span className="text-warn">{archive.missing} missing</span> : null}
         </a>
         {art === undefined || art.missing.length === 0 ? null : (
           <span
@@ -466,7 +484,8 @@ export function VersionView(props: {
             >
               <IconGitBranch size={13} /> <span className="max-sm:hidden">New version from this</span>
             </button>
-            {listing?.working.approvals !== true ? null : file.approval?.state === 'submitted' ? (
+            {review.order && !released ? <button type="button" className={PLAIN_BUTTON} onClick={() => setChangesOpen(true)}>Change orders</button> : null}
+            {released || review.order || listing?.working.approvals !== true ? null : file.approval?.state === 'submitted' ? (
               <>
                 <button type="button" className={PLAIN_BUTTON} disabled={approveBlocked !== undefined || rejectBlocked !== undefined} onClick={() => setMode({ kind: 'approval', step: 'approve', comment: '' })} title={approveBlocked ?? rejectBlocked ?? 'Approve this revision as the release'}>
                   Approve…
@@ -480,7 +499,7 @@ export function VersionView(props: {
                 Submit for approval…
               </button>
             )}
-            {!recordable || listing?.working.approvals === true ? null : (
+            {!recordable || review.order || listing?.working.approvals === true ? null : (
               <button type="button" className={PLAIN_BUTTON} data-testid="release-button" onClick={() => setMode({ kind: 'release', comment: '', bump: 'minor' })} title="Release this revision: it gets the next release label and never changes again">
                 Release…
               </button>
@@ -505,7 +524,8 @@ export function VersionView(props: {
           </span>
         )}
       </div>
-      <InputsPanel open={inputsOpen} onClose={() => setInputsOpen(false)} design={id} rev={rev} inputs={inputs} />
+      {changesOpen ? <VersionsPanel id={id} open onOpenChange={setChangesOpen} section="changes" /> : null}
+      <InputsPanel error={checks.isError} retry={() => void checks.refetch()} review={review.lines} open={inputsOpen} onClose={() => setInputsOpen(false)} design={id} rev={rev} inputs={inputs} />
       <div className="min-h-0 flex-1">
         <CableEditor
           key={editorKey}

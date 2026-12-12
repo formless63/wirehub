@@ -580,14 +580,7 @@ export function splitSegmentAtBreakout(design: CableDesign, db: Db, segmentId: s
   if (moved.length) leg.pigtails = moved;
   const index = out.instances.segments.indexOf(segment);
   out.instances.segments.splice(index + 1, 0, leg);
-  // move any other breakout that held segment@b onto the leg
-  for (const b of breakoutsOf(out)) {
-    for (const l of b.legs) if (l.segment === segmentId && l.end === 'b') l.segment = legId;
-    for (const c of b.conductors) {
-      if (c.segment === segmentId && breakoutEndOf(b, legId) === 'b') c.segment = legId;
-      if (c.leg === segmentId) c.leg = legId;
-    }
-  }
+  // End b was checked free above. All existing breakout entries refer to the retained end a.
   let mold: string | undefined;
   if (options.moldDef !== undefined) {
     mold = freshId(ids, 'm-mold-');
@@ -796,6 +789,70 @@ export function passThroughRuns(design: CableDesign, db: Db): PassThroughRun[] {
   return out;
 }
 
+export interface ContinuousRun {
+  /** Descendants in design order, including parallel legs. */
+  ids: string[];
+  /** Additional length past the root, one longest path per end. */
+  longestMm?: number;
+  /** Lower bound when lengths are missing. */
+  knownMm: number;
+  missing: string[];
+  unknown: boolean;
+}
+
+/**
+ * One entry per physical cut. Walk each breakout outward, accumulating lengths along a
+ * path and taking the maximum across its parallel legs. A malformed cycle has no reliable
+ * length, but still appears as an unresolved cut instead of vanishing from the BOM.
+ */
+export function continuousRuns(design: CableDesign, db: Db): Map<string, ContinuousRun> {
+  const runs = passThroughRuns(design, db);
+  const children = new Map<string, PassThroughRun[]>();
+  const incoming = new Set<string>();
+  for (const run of runs) {
+    const list = children.get(run.trunk) ?? [];
+    list.push(run);
+    children.set(run.trunk, list);
+    incoming.add(run.segment);
+  }
+  const cuts = new Map<string, ContinuousRun>();
+  const visited = new Set<string>();
+  const segments = design.instances.segments;
+  const order = new Map(segments.map((s, i) => [s.id, i]));
+  const walk = (root: string): void => {
+    visited.add(root);
+    const ids: string[] = [];
+    const missing: string[] = [];
+    const longest = new Map<string, number>();
+    const stack = (children.get(root) ?? []).map(run => ({ run, distance: 0, exit: run.breakout }));
+    while (stack.length) {
+      const { run, distance, exit } = stack.pop()!;
+      if (visited.has(run.segment)) {
+        missing.push(run.segment);
+        continue;
+      }
+      visited.add(run.segment);
+      ids.push(run.segment);
+      if (run.lengthMm === undefined) missing.push(run.segment);
+      const mm = distance + (run.lengthMm ?? 0);
+      longest.set(exit, Math.max(longest.get(exit) ?? 0, mm));
+      for (const child of children.get(run.segment) ?? []) stack.push({ run: child, distance: mm, exit });
+    }
+    ids.sort((a, b) => order.get(a)! - order.get(b)!);
+    const knownMm = [...longest.values()].reduce((sum, mm) => sum + mm, 0);
+    const unknown = missing.length > 0;
+    cuts.set(root, { ids, missing, knownMm, unknown, ...(unknown || !ids.length ? {} : { longestMm: knownMm }) });
+  };
+  for (const s of segments) if (!incoming.has(s.id)) walk(s.id);
+  for (const s of segments) if (!visited.has(s.id)) walk(s.id);
+  return cuts;
+}
+
+/** Apply the same continuation to the recorded length or a selected length variation. */
+export function continuousCutMm(mm: number | undefined, run: Pick<ContinuousRun, 'unknown' | 'longestMm'>): number | undefined {
+  return mm === undefined || run.unknown ? undefined : mm + (run.longestMm ?? 0);
+}
+
 /** The joints of a design that land in a breakout (on a terminated element end of it). */
 export function breakoutJoints(design: CableDesign, db: Db, breakoutId: string): Joint[] {
   const fates = breakoutFates(design, db);
@@ -837,6 +894,16 @@ export function removeBreakout(design: CableDesign, db: Db, breakoutId: string):
   if (kept.length + moved.length > 0) trunk.pigtails = [...kept, ...moved];
   else delete trunk.pigtails;
   if (trunk.lengthMm !== undefined && legSeg.lengthMm !== undefined) trunk.lengthMm += legSeg.lengthMm;
+  else delete trunk.lengthMm;
+  // A subsequent split now starts on the merged segment.
+  for (const next of breakoutsOf(out)) {
+    if (next === breakout || breakoutEndOf(next, legSeg.id) !== far) continue;
+    for (const end of [next.trunk, ...next.legs]) if (end.segment === legSeg.id) end.segment = trunk.id;
+    for (const entry of next.conductors) {
+      if (entry.segment === legSeg.id) entry.segment = trunk.id;
+      if (entry.leg === legSeg.id) entry.leg = trunk.id;
+    }
+  }
   out.instances.segments = out.instances.segments.filter((s) => s.id !== legSeg.id);
   out.instances.breakouts = breakoutsOf(out).filter((b) => b.id !== breakoutId);
   if (breakout.mould !== undefined) out.instances.mechanical = (out.instances.mechanical ?? []).filter((m) => m.id !== breakout.mould);

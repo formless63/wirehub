@@ -646,3 +646,5 @@ export type { DocumentReport } from './panels/Documents.tsx';
 export { CoverSlotContext, useCoverSlot, type CoverSlot, type CoverSlotKind } from './cover-slot.ts';
 export { announceRecordChange, useRecordRefresh } from './record-refresh.ts';
 export { GLOSSARY, glossaryEntry, glossaryTip, type GlossaryEntry } from './glossary.ts';
+export { IntegrationDetailsContext, useIntegrationDetails, integrationLabel, authorLabel } from './integration-details.ts';
+export { sourceLabel } from './panels/source-label.ts';

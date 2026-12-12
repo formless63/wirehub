@@ -36,7 +36,7 @@ import { fileDrawingStore } from './drawings.ts';
 import { fileTagStore, fileVocabStore } from './vocab-store.ts';
 import { fileWireLibraryStore } from './wire-library.ts';
 import { fileVersionStore } from './versions.ts';
-import { localStudioUser } from './me.ts';
+import { localStudioUser, type StudioUser } from './me.ts';
 import { memoryLockStore } from './locks/lock-store.ts';
 import { fileInventoryStore } from './inventory/store.ts';
 import { fileChangeStore } from './changes/store.ts';
@@ -121,6 +121,12 @@ export function depictionBlob(sha: string, packsDir: string | undefined, root: s
   return undefined;
 }
 
+export function draftScope(catalog: string | undefined, user: StudioUser): string | undefined {
+  const account = user.source === 'local' ? user.name : user.email?.toLowerCase();
+  if (!account || !catalog) return undefined;
+  return createHash('sha256').update(JSON.stringify([catalog, user.source, account])).digest('hex');
+}
+
 export function defaultWorkbenchDeps(options: DefaultDepsOptions = {}): WorkbenchDeps {
   const modules = options.modules ?? registry;
   // one asset store, shared: `drawings` dedups every photo it is handed
@@ -139,6 +145,7 @@ export function defaultWorkbenchDeps(options: DefaultDepsOptions = {}): Workbenc
     docs,
   });
   const deps: WorkbenchDeps = {
+    draftScope: (user) => draftScope(dataPath(''), user),
     designs,
     definitions: fileDefinitionStore(),
     drawings: fileDrawingStore(assets),
@@ -297,6 +304,7 @@ export async function workbenchDepsFromEnv(
   const pg = await openPgBackend(env, { ...(options.blobs === undefined ? {} : { blobs: options.blobs }), ...(options.setupCode === undefined ? {} : { setupCode: options.setupCode }), runtimeSettings: settings });
   opened = pg;
   pg.deps.runtimeSettings = settings;
+  pg.deps.draftScope = (user) => draftScope(pg.orgId(), user);
   await settings.refresh();
   if (testDefaults !== undefined) pg.deps.testDefaults = testDefaults;
   return {

@@ -18,6 +18,10 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testi
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { CableEditor } from '../src/CableEditor.tsx';
+import { CadSourceLine, VendorDocsBlock } from '../src/panels/RecordOverview.tsx';
+import { SrcField } from '../src/panels/fields.tsx';
+import { sourceLabel } from '../src/panels/source-label.ts';
+import { IntegrationDetailsContext } from '../src/integration-details.ts';
 import { Library } from '../src/panels/Library.tsx';
 import {
   Cutaway,
@@ -359,4 +363,58 @@ it('reads pack ownership on a view-only host and filters without enabling editin
   expect(document.querySelector('tr[data-id="de9-female"]')).toBeNull();
   expect(screen.queryByRole('button', { name: /New connector/ })).toBeNull();
   expect(readDefinitions.list).toHaveBeenCalledWith('connectors');
+});
+
+it('keeps the dirty board through a canceled switch and retries only the refused tags', async () => {
+  const board = { id: 'retry-board', label: 'Retry board', partNumber: 'TEST-001', revision: 'A', terminals: [{ id: 'P1' }], internalLinks: [], src: 'fixture' };
+  const fixture: Db = { ...db, pcbas: [board, { ...board, id: 'other-board', label: 'Other board' }], tags: { src: 'fixture', pcbas: { [board.id]: { P1: { role: 'ground' } } } } };
+  const definitions = memoryDefinitions(fixture);
+  const saveTags = vi.fn().mockResolvedValueOnce({ ok: false, message: 'Interrupted' }).mockResolvedValue({ ok: true, value: { tags: {}, changed: true } });
+  const select = vi.fn();
+  render(<Library db={fixture} kind="pcbas" selectedId={board.id} definitions={definitions} onSelectId={select} vocab={{ append: vi.fn(), saveTags }} />);
+  fireEvent.mouseDown(await screen.findByRole('tab', { name: 'Definition' }));
+  const field = await screen.findByDisplayValue(board.label);
+  fireEvent.change(field, { target: { value: 'Later board' } });
+  fireEvent.click(screen.getByText('Other board'));
+  fireEvent.click(within(await screen.findByTestId('confirm-dialog')).getByRole('button', { name: 'Stay' }));
+  expect(select).not.toHaveBeenCalled();
+  expect(screen.getByDisplayValue('Later board')).toBeTruthy();
+  fireEvent.click(screen.getByLabelText('pad 1 role'));
+  fireEvent.click(await screen.findByRole('option', { name: /untagged/i }));
+  fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+  await screen.findByText(/Interrupted/);
+  fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+  await waitFor(() => expect(saveTags).toHaveBeenCalledTimes(2));
+  expect(definitions.calls.filter((key) => key.startsWith('save:'))).toEqual(['save:pcbas/retry-board']);
+  expect(saveTags.mock.calls[1]).toEqual(saveTags.mock.calls[0]);
+});
+
+it('keeps imported evidence and original references, with the source system and external link opt-in', () => {
+  const source = { system: 'Example exporter', project: 'jacket', item: 'case', revision: 'R3', url: 'https://example.test/case', files: [], publishedAt: '2026-10-10T00:00:00.000Z' };
+  const citation = 'Published from Example exporter project jacket, revision R3, reviewed by Inspector, by User on 2026-10-10';
+  const linked = 'case.stl (STL), uploaded by User via token synthetic on 2026-10-10; ' + citation;
+  const onChange = vi.fn();
+  const form = <><CadSourceLine source={source} /><SrcField value={citation} onChange={onChange} />
+    <VendorDocsBlock docs={[{ asset: 'synthetic', label: 'Drawing R3', src: citation }]} href={() => '/drawing'} /></>;
+  const { container, rerender } = render(form);
+  expect(container.innerHTML).not.toContain(source.system);
+  expect(container.innerHTML).not.toContain(source.url);
+  expect(screen.getByText('Drawing R3').getAttribute('href')).toBe('/drawing');
+  expect(sourceLabel(linked, false)).not.toMatch(/synthetic|Example exporter/);
+  expect(sourceLabel(linked, true)).toBe(linked);
+  expect(sourceLabel(citation + '; user notes', false)).toContain('R3, reviewed by Inspector, by User on 2026-10-10; user notes');
+  rerender(<IntegrationDetailsContext.Provider value>{form}</IntegrationDetailsContext.Provider>);
+  expect(screen.getByRole('link', { name: 'R3' }).getAttribute('href')).toBe(source.url);
+  expect((screen.getByLabelText('Reference') as HTMLTextAreaElement).value).toBe(citation);
+  expect(onChange).not.toHaveBeenCalled();
+});
+
+it('opens a single matching library record with Enter', async () => {
+  const select = vi.fn();
+  render(<Library db={db} kind="components" definitions={host()} onSelectId={select} />);
+  const input = await screen.findByRole('searchbox');
+  fireEvent.change(input, { target: { value: 'r-150' } });
+  await waitFor(() => expect(document.querySelectorAll('tr[data-id]')).toHaveLength(1));
+  fireEvent.keyDown(input, { key: 'Enter' });
+  expect(select).toHaveBeenCalledWith('r-150');
 });

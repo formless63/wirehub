@@ -15,6 +15,8 @@ import { readCatalogTree } from '@wirehub/catalog/src/codec/tree.ts';
 import { sql } from 'kysely';
 import { afterAll, beforeAll, expect, it } from 'vitest';
 
+import { handleWorkbenchRequest, type ApiRequest } from '../../server/api.ts';
+import { sessionStudioUser } from '../../server/me.ts';
 import { readAuthConfig, type AuthConfigEnabled } from '../../server/auth/config.ts';
 import { pgPeople } from '../../server/auth/people.ts';
 import { createStudioAuth } from '../../server/auth/studio-auth.ts';
@@ -70,21 +72,37 @@ describePg('SA1: API clients with a personal token', () => {
     const app = createStandaloneApp({ distDir: join(work, 'dist'), deps, depictionDeps, auth });
     const transport = httpTransport(async (url, init) => app.request(url, init), BASE, `Bearer ${secret}`);
 
+    // Attribution is part of the immutable ZIP and its digest. Give the reference router
+    // the same public actor metadata as the HTTP auth gate, never the credential.
+    const user = {
+      ...sessionStudioUser(person), role: 'owner' as const,
+      apiTokenId: token.id, apiTokenName: token.name, apiTokenScopes: token.scopes,
+    };
     const reference = memoryWriteBackend();
-    const memory = await writeScenario(reference);
-    const memoryBatch = await batchScenario(reference.deps);
+    const memoryDeps = withBatchModule({ ...reference.deps, ...fixed });
+    const call = (request: ApiRequest) => handleWorkbenchRequest({ ...request, user }, memoryDeps);
+    const memory = await writeScenario({ ...reference, deps: memoryDeps }, user);
+    const memoryBatch = await batchScenario(memoryDeps, call);
     const api = await writeScenario({ deps, depictionDeps, transport });
     const apiBatch = await batchScenario(deps, transport.call);
-    // a token's edits are attributed to the token too (`<person> via token <name>`); the in-memory reference has no token
-    // a content tag (ETag, versionTag) of a record that carries that credit hashes it too: masked on those steps, both sides
-    const TOKEN = ' via token contract client';
-    const creditedSteps = new Set([...api.log, ...apiBatch].filter((line) => line.includes(TOKEN)).map((line) => line.slice(0, line.indexOf(':'))));
-    const credited = (line: string): string => (creditedSteps.has(line.slice(0, line.indexOf(':'))) ? line.replaceAll(TOKEN, '').replace(/\\?"[0-9a-f]{32}\\?"/g, '<tag>') : line);
-    const drop = (log: string[]) => log.filter((line) => !line.startsWith('export:') && !line.startsWith('read export:')).map(credited);
-    expect(drop(api.log)).toEqual(drop(memory.log));
-    expect(drop(apiBatch)).toEqual(drop(memoryBatch));
-    const untoken = (files: typeof api.exported.files) => Object.fromEntries(Object.entries(files).map(([k, v]) => [k, typeof v === 'string' ? v.replaceAll(' via token contract client', '') : v]));
-    expect(untoken(api.exported.files)).toEqual(untoken(memory.exported.files));
+
+    // The catalog head is backend-specific. Compare the entire export except that field.
+    const comparable = (log: string[]) => log.map(line => {
+      if (!line.startsWith('export:') && !line.startsWith('read export:')) return line;
+      const start = line.indexOf('{');
+      const { version: _head, ...contents } = JSON.parse(line.slice(start));
+      return [line.slice(0, start), contents];
+    });
+    expect(comparable(api.log)).toEqual(comparable(memory.log));
+    expect(comparable(apiBatch)).toEqual(comparable(memoryBatch));
+    for (const path of ['/api/repro/designs/de9-crossover/1/package', '/api/repro/designs/dc-pigtail-lead/0/package']) {
+      const expected = await call({ method: 'GET', path });
+      const actual = await transport.call({ method: 'GET', path });
+      expect(expected.status).toBe(200);
+      expect(actual.status).toBe(200);
+      expect(expected.bytes?.length).toBeGreaterThan(0);
+      expect(Buffer.from(actual.bytes!).equals(Buffer.from(expected.bytes!))).toBe(true);
+    }
 
     const sets = await inOrg(pgh.db, orgId, async (tx) =>
       (await sql<{ actor_id: string | null; api_token_id: string | null; source: string }>`SELECT actor_id::text AS actor_id, api_token_id::text AS api_token_id, source FROM studio.change_set WHERE source <> 'import'`.execute(tx)).rows,

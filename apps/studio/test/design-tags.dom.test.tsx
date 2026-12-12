@@ -19,7 +19,7 @@ vi.mock('@tanstack/react-router', async (original) => ({
   Link: ({ children }: { children: ReactNode }) => <span>{children}</span>,
 }));
 vi.mock('../src/router.tsx', () => ({ cablesRoute: { id: '/cables', useSearch: () => state.search } }));
-vi.mock('../src/studio-context.tsx', () => ({ useStudio: () => ({ me: { role: 'editor' }, dirtyIds: [], openNewCableWizard: () => undefined }) }));
+vi.mock('../src/studio-context.tsx', () => ({ useStudio: () => ({ me: { role: 'editor' }, dirtyIds: [], recoverable: [], openNewCableWizard: () => undefined }) }));
 vi.mock('../src/shell/RouteHeader.tsx', () => ({ RouteHeader: ({ count }: { count?: string }) => <h1 data-testid="count">{count}</h1> }));
 vi.mock('../src/shell/NewHubStrip.tsx', () => ({ NewHubStrip: () => null }));
 vi.mock('../src/locks/LockMarker.tsx', () => ({ LockMarker: () => null }));
