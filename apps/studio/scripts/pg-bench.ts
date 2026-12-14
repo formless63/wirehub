@@ -16,7 +16,7 @@
  *
  * Needs a throwaway Postgres superuser URL (never a real hub's):
  *
- *   docker run -d --name wf-bench-pg -p 127.0.0.1:5540:5432 -e POSTGRES_PASSWORD=dev postgres:18.6-bookworm
+ *   docker run -d --name wf-bench-pg -p 127.0.0.1:5540:5432 -e POSTGRES_PASSWORD=dev postgres:18.7-bookworm
  *   cd apps/studio
  *   WIREHUB_BENCH_PG_URL=postgres://postgres:dev@127.0.0.1:5540/postgres \
  *     node --experimental-strip-types --expose-gc scripts/pg-bench.ts all --scales 1,3,10 --out /tmp/pg-bench.json

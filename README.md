@@ -109,7 +109,7 @@ Backrest as an optional profile. `docs/self-hosting.md` has the details.
 
 ## Develop
 
-From source (Node 24+, pnpm 10 — `corepack enable`):
+From source (Node 24+, pnpm 12 through `corepack enable`; Node 25 and later need `npm install -g corepack` first):
 
 ```
 git clone https://github.com/formless63/wirehub && cd wirehub

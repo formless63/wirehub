@@ -4,6 +4,10 @@ packages:
   - modules/*
   - site
 
+# @wirehub/model's tests read the starter catalog, which depends on the model. Builds and tests
+# write nothing the other package reads, so their order in `pnpm -r` does not matter (pnpm 12 stops on the cycle otherwise).
+ignoreWorkspaceCycles: true
+
 # Security updates for transitive dependencies (Dependabot)
 overrides:
   cross-spawn: 7.1.1

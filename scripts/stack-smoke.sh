@@ -127,7 +127,7 @@ check_worker() { # $1: the app's origin; the admin is signed in ($jar)
   tr -d ' \n' < "$scratch/deep.json" | contains '"name":"worker","ok":true' || fail "the deep health check has no passing worker check: $(cat "$scratch/deep.json")"
   echo "smoke: a model-cache job ran end to end in the worker ($job); the heartbeat is fresh, and /healthz?deep=1 passes its worker check"
   # a backup restores: pg_dump as studio_ro (which must read the queue tables the worker made), into a scratch database
-  docker run --rm --network "${project}_internal" -v "${project}_secrets:/run/wirehub:ro" postgres:18.6-bookworm sh -c '
+  docker run --rm --network "${project}_internal" -v "${project}_secrets:/run/wirehub:ro" postgres:18.7-bookworm sh -c '
     set -e; admin="$(cat /run/wirehub/database_admin_url)"
     maint="$(printf %s "$admin" | sed -E "s#(postgres(ql)?://[^/]+)/[^?]*#\1/postgres#")"
     target="$(printf %s "$admin" | sed -E "s#(postgres(ql)?://[^/]+)/[^?]*#\1/smoke_restore#")"
@@ -193,11 +193,11 @@ check_stack() { # $1: modules to enable at setup (JSON array)
   # A real 1×1 RGB PNG: photo metadata validation correctly rejects arbitrary text.
   photo="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP438AAAAQBAYDFKhhdAAAAAElFTkSuQmCC"
   curl -fsS -b "$jar" -X PUT -H 'content-type: application/json' -H "origin: $origin" -H "if-match: $etag" -d "{\"photo\":\"$photo\"}" "$origin/api/drawings/dc-y-splitter/photo" >/dev/null || fail "photo upload"
-  docker run --rm --network "${project}_internal" -v "${project}_secrets:/run/wirehub:ro" --entrypoint sh rclone/rclone:1.75.1 -c \
+  docker run --rm --network "${project}_internal" -v "${project}_secrets:/run/wirehub:ro" --entrypoint sh rclone/rclone:1.76.1 -c \
     'RCLONE_CONFIG_G_TYPE=s3 RCLONE_CONFIG_G_PROVIDER=Other RCLONE_CONFIG_G_ENDPOINT=http://garage:3900 RCLONE_CONFIG_G_REGION=garage RCLONE_CONFIG_G_FORCE_PATH_STYLE=true RCLONE_CONFIG_G_ACCESS_KEY_ID=$(cat /run/wirehub/s3_backup_access_key_id) RCLONE_CONFIG_G_SECRET_ACCESS_KEY=$(cat /run/wirehub/s3_backup_secret_access_key) rclone ls g:wirehub 2>/dev/null' \
     | contains '/sha256/' || fail "the upload is not in the Garage bucket"
   echo "smoke: an uploaded photo is in the Garage bucket (keys created by Garage)"
-  docker run --rm --network "${project}_internal" -v "${project}_secrets:/run/wirehub:ro" postgres:18.6-bookworm \
+  docker run --rm --network "${project}_internal" -v "${project}_secrets:/run/wirehub:ro" postgres:18.7-bookworm \
     sh -c 'psql "$(cat /run/wirehub/database_url)" -tAc "select studio.org_count()"' | contains '^1$' || fail "Postgres did not take the generated password"
   echo "smoke: Postgres is up; studio_app connects with its generated password"
   check_worker "$origin"
@@ -337,7 +337,7 @@ EOF
       -v "${project}_restic_repo:/repos:ro" -v "${project}_secrets:/run/wirehub:ro" \
       -v "${second}_backups:/restore/sources/backups" -v "${second}_catalog:/restore/sources/catalog" \
       -v "${second}_auth:/restore/sources/auth" -v "${second}_packs:/restore/sources/packs" \
-      garethgeorge/backrest:v1.14.1 --no-lock --no-cache -r /repos/wirehub \
+      garethgeorge/backrest:v1.15.1 --no-lock --no-cache -r /repos/wirehub \
       --password-file /run/wirehub/restic_password restore latest --target /restore --delete \
       > "$scratch/snapshot-restore.log" 2>&1 || fail "snapshot restore: $(cat "$scratch/snapshot-restore.log")"
     b run --rm --no-deps -T --entrypoint bash backup-dump /run/wirehub/backup/pg-restore.sh > "$scratch/restore.log" 2>&1 || true

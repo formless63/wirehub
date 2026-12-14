@@ -102,12 +102,12 @@ kept in the `secrets` volume; set `WIREHUB_SETUP_CODE` to choose your own.
 | Service | Image | What it does |
 | --- | --- | --- |
 | `wirehub` | `ghcr.io/formless63/wirehub` | the app: UI and API, the only published port. It initialises the stack when it starts ("Startup" below) |
-| `postgres` | `postgres:18.6-bookworm` | PostgreSQL 18, internal network only |
-| `garage` | `dxflrs/garage:v2.4.1` | S3-compatible object store for uploaded files (photos, datasheets, 3D models), single node, internal only |
+| `postgres` | `postgres:18.7-bookworm` | PostgreSQL 18, internal network only |
+| `garage` | `dxflrs/garage:v2.6.0` | S3-compatible object store for uploaded files (photos, datasheets, 3D models), single node, internal only |
 | `worker` | the app image | background jobs ("Jobs" below): module imports, converting a STEP upload to a 3D model, building imported models, and housekeeping |
 | `bootstrap`, `migrate`, `garage-init` (profile `init-services`) | the app image | optional: the earlier one-shot containers that did the startup's work before the app did; kept while the startup path proves itself ("Startup" below) |
-| `tool-proxy` (profile `tools`) | `wollomatic/socket-proxy:1.10.0` | optional: the worker's allow-listed path to Docker for native tool packs (image inspect, container list/create/start/wait/kill/remove, and image pull when `WIREHUB_TOOL_REGISTRY` is set); with `WIREHUB_TOOL_RUNNER=docker` the worker runs KiCad board outputs as throwaway, network-less containers (`docs/jobs-and-tool-packs.md`), internal only |
-| `pdf` (profile `pdf`) | `gotenberg/gotenberg:8.37.0-chromium` | optional: the browser PDF engine that prints the HTML sheets to PDF ("Printed PDFs" below), internal only |
+| `tool-proxy` (profile `tools`) | `wollomatic/socket-proxy:1.14.0` | optional: the worker's allow-listed path to Docker for native tool packs (image inspect, container list/create/start/wait/kill/remove, and image pull when `WIREHUB_TOOL_REGISTRY` is set); with `WIREHUB_TOOL_RUNNER=docker` the worker runs KiCad board outputs as throwaway, network-less containers (`docs/jobs-and-tool-packs.md`), internal only |
+| `pdf` (profile `pdf`) | `gotenberg/gotenberg:9.14.0-chromium` | optional: the browser PDF engine that prints the HTML sheets to PDF ("Printed PDFs" below), internal only |
 
 One `up` brings the whole stack up: there are no one-shot containers. The app
 writes the secrets the others need, PostgreSQL waits for its password file,
@@ -1102,7 +1102,7 @@ mirror, and hidden from non-owners in the history ("Settings", above).
 
 ## Development
 
-Building and running from source (Node 24+, pnpm 10 — `corepack enable`):
+Building and running from source (Node 24+, pnpm 12 through `corepack enable`; Node 25 and later need `npm install -g corepack` first):
 
 ```
 git clone https://github.com/formless63/wirehub && cd wirehub

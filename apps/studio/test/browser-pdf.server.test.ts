@@ -245,7 +245,7 @@ describe('the documents route', () => {
 
 // A running engine: `docker compose --profile pdf up -d pdf` publishes nothing,
 // so for a local run start the same image on a port, e.g.
-//   docker run --rm -p 127.0.0.1:3000:3000 gotenberg/gotenberg:8.37.0-chromium
+//   docker run --rm -p 127.0.0.1:3000:3000 gotenberg/gotenberg:9.14.0-chromium
 //   WIREHUB_TEST_PDF_ENGINE_URL=http://127.0.0.1:3000 pnpm --filter studio exec vitest run --project workbench-api test/browser-pdf.server.test.ts
 const LIVE = process.env['WIREHUB_TEST_PDF_ENGINE_URL']?.trim() ?? '';
 

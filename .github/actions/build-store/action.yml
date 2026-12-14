@@ -67,7 +67,7 @@ runs:
         package_json_file: ${{ github.action_path }}/../../../package.json
     - uses: actions/setup-node@v7
       with:
-        node-version: 24
+        node-version: 26
     # the bundler reads packs back with the studio's own archive reader, which resolves workspace packages
     - name: Install the store tooling
       shell: bash

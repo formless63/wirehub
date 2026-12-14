@@ -55,6 +55,8 @@ export default defineConfig({
           testTimeout: TEST_TIMEOUT,
           include: ['test/**/*.dom.test.tsx'],
           environment: 'jsdom',
+          // Node 25 and later define their own localStorage global, which hides jsdom's
+          execArgv: ['--no-experimental-webstorage'],
           env: noOfficialStore,
           // `@tanstack/react-virtual` (the cables list)
           // needs a non-zero measured viewport — jsdom does no layout, so

@@ -338,7 +338,7 @@ services:
 
   # >>> bundled-postgres: the bundled PostgreSQL 18. Using your own? Delete down to "<<< bundled-postgres" and set DATABASE_ADMIN_URL.
   postgres:
-    image: postgres:18.6-bookworm
+    image: postgres:18.7-bookworm
     # waits for its password, which the app writes on its first start
     entrypoint: ["sh", "-c", "until [ -s /run/wirehub/postgres_password ]; do sleep 1; done; exec docker-entrypoint.sh postgres"]
     environment:
@@ -364,7 +364,7 @@ services:
 
   # >>> bundled-s3: Garage, the bundled S3 store. Using your own S3? Delete down to "<<< bundled-s3" and set the S3_* variables.
   garage:
-    image: dxflrs/garage:v2.4.1
+    image: dxflrs/garage:v2.6.0
     # the app writes this config on its first start; until then Garage exits and is restarted
     command: ["/garage", "-c", "/run/wirehub/garage.toml", "server"]
     volumes:
@@ -437,7 +437,7 @@ services:
 
   backup-dump:
     profiles: [backup]
-    image: postgres:18.6-bookworm
+    image: postgres:18.7-bookworm
     entrypoint: ["bash", "/run/wirehub/backup/pg-dump.sh"]
     environment:
       # the read-only role: it reads every table (BYPASSRLS) and can change nothing
@@ -466,7 +466,7 @@ services:
 
   backup-mirror:
     profiles: [backup]
-    image: rclone/rclone:1.75.1
+    image: rclone/rclone:1.76.1
     entrypoint: ["sh", "/run/wirehub/backup/blob-mirror.sh"]
     environment:
       # what it mirrors: the app's store (s3, or fs:/data/blobs — the blobs volume, mounted below)
@@ -511,7 +511,7 @@ services:
 
   backrest:
     profiles: [backup]
-    image: garethgeorge/backrest:v1.14.1
+    image: garethgeorge/backrest:v1.15.1
     environment:
       BACKREST_DATA: /data
       BACKREST_CONFIG: /config/config.json
@@ -552,7 +552,7 @@ services:
   # Runs as root to read the socket; set WIREHUB_TOOL_PROXY_USER=65534:<docker gid> to narrow that.
   tool-proxy:
     profiles: [tools]
-    image: wollomatic/socket-proxy:1.10.0@sha256:3d825f671a5a190741ad6bff645be1061bceb53eaa6517b185de869e226cb779
+    image: wollomatic/socket-proxy:1.14.0@sha256:fead157c4de4092461267092be49c993c2e6dd296a54c89ed04b8c870016b045
     user: ${WIREHUB_TOOL_PROXY_USER:-0:0}
     command:
       - -loglevel=warn
@@ -572,7 +572,7 @@ services:
 
   pdf:
     profiles: [pdf]
-    image: gotenberg/gotenberg:8.37.0-chromium
+    image: gotenberg/gotenberg:9.14.0-chromium
     command:
       - gotenberg
       - --api-timeout=30s

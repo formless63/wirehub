@@ -1,7 +1,7 @@
 import { configure } from "@testing-library/react";
 
 /**
- * jsdom does no layout — every element's `offsetWidth`/`offsetHeight` (and
+ * jsdom does no layout — every element's `offsetWidth`/`offsetHeight`, `clientWidth`/`clientHeight` (and
  * `getBoundingClientRect()`) report 0, which starves `@tanstack/react-virtual`
  * of a viewport to compute a visible range from: the cables list
  * (`CablesRoute.tsx`) would render zero rows in every dom test that reaches
@@ -10,6 +10,9 @@ import { configure } from "@testing-library/react";
  */
 Object.defineProperty(HTMLElement.prototype, 'offsetWidth', { configurable: true, get: () => 1024 });
 Object.defineProperty(HTMLElement.prototype, 'offsetHeight', { configurable: true, get: () => 768 });
+// @tanstack/virtual-core 3.21 and later measure the scroll viewport with clientWidth/clientHeight
+Object.defineProperty(HTMLElement.prototype, 'clientWidth', { configurable: true, get: () => 1024 });
+Object.defineProperty(HTMLElement.prototype, 'clientHeight', { configurable: true, get: () => 768 });
 
 /**
  * jsdom has no `ResizeObserver` — `cmdk`'s `Command.List` (the quick-open

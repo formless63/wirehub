@@ -24,6 +24,12 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
+/** The translate part of a CSS transform as "x,y" in px: jsdom 31 serialises `translate(-80px, 0px)` as `translate(-80px)`. */
+const pan = (transform: string): string => {
+  const m = /translate\((-?[\d.]+)px(?:,\s*(-?[\d.]+)px)?\)/.exec(transform);
+  return m === null ? '' : `${m[1]},${m[2] ?? '0'}`;
+};
+
 describe('<SchematicPane>', () => {
   it('draws the schematic full size, with Fit and 100% controls', async () => {
     vi.useFakeTimers();
@@ -58,7 +64,7 @@ describe('<SchematicPane>', () => {
     fireEvent.pointerUp(view, { pointerId: 1 });
 
     expect(sheet.style.transform).not.toBe(zoomedTransform);
-    expect(sheet.style.transform).toContain('translate(40px, 25px)');
+    expect(pan(sheet.style.transform)).toBe('40,25');
   });
 
   it('wheel-zooms centred on the cursor, not the sheet origin', async () => {
@@ -74,7 +80,7 @@ describe('<SchematicPane>', () => {
     // the pan so that point stays under the cursor — a pure re-scale about
     // the origin (the pre-fix behaviour) would leave pan at (0, 0)
     fireEvent.wheel(view, { deltaY: -200, clientX: 300, clientY: 200 });
-    expect(sheet.style.transform).not.toContain('translate(0px, 0px)');
+    expect(pan(sheet.style.transform)).not.toBe('0,0');
   });
 
   it('arrow keys pan, +/- zoom, 0 fits', async () => {
@@ -86,10 +92,10 @@ describe('<SchematicPane>', () => {
     const sheet = container.querySelector('.cs-schematic-sheet') as HTMLElement;
 
     fireEvent.keyDown(view, { key: 'ArrowRight' });
-    expect(sheet.style.transform).toContain('translate(-80px, 0px)');
+    expect(pan(sheet.style.transform)).toBe('-80,0');
 
     fireEvent.keyDown(view, { key: 'ArrowDown' });
-    expect(sheet.style.transform).toContain('translate(-80px, -80px)');
+    expect(pan(sheet.style.transform)).toBe('-80,-80');
 
     const zoomBefore = container.querySelector('.cs-schematic-zoom')?.textContent;
     fireEvent.keyDown(view, { key: '+' });

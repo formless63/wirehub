@@ -15,7 +15,7 @@ code are all welcome.
 
 ## Set up
 
-Node 24 or newer and pnpm 10 (`corepack enable`):
+Node 24 or newer and pnpm 12 (`corepack enable`; on Node 25 and later, `npm install -g corepack` first):
 
 ```
 pnpm install          # also enables the git hooks below

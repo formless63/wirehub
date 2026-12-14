@@ -47,8 +47,14 @@ function placement(container: HTMLElement): Record<string, string> {
   return out;
 }
 
+/** The translate part of a CSS transform as "x,y" in px: jsdom 31 serialises `translate(-80px, 0px)` as `translate(-80px)`. */
+const pan = (transform: string): string => {
+  const m = /translate\((-?[\d.]+)px(?:,\s*(-?[\d.]+)px)?\)/.exec(transform);
+  return m === null ? '' : `${m[1]},${m[2] ?? '0'}`;
+};
+
 const transforms = (container: HTMLElement): string[] =>
-  Object.values(placement(container));
+  Object.values(placement(container)).map(pan);
 
 describe('the arrangement', () => {
 
@@ -57,7 +63,7 @@ describe('the arrangement', () => {
     const store = memoryLayoutStore();
     store.savePositions(design.id, { j1: { x: 900, y: 800 } });
     const { container } = render(<CableEditor design={design} db={db} layout={store} />);
-    expect(transforms(container)).toContain('translate(900px,800px)');
+    expect(transforms(container)).toContain('900,800');
   });
 
   it('is laid out again, and only then, when the user asks', () => {
@@ -67,7 +73,7 @@ describe('the arrangement', () => {
     const { container } = render(<CableEditor design={design} db={db} layout={store} />);
 
     fireEvent.click(screen.getByRole('button', { name: /auto-arrange/ }));
-    expect(transforms(container)).not.toContain('translate(900px,800px)');
+    expect(transforms(container)).not.toContain('900,800');
     expect(
       [...container.querySelectorAll('.cs-chip')].some((chip) =>
         /auto-arranged/.test(chip.textContent ?? ''),

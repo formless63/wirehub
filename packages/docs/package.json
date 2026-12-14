@@ -16,10 +16,10 @@
     "@wirehub/model": "workspace:*",
     "@wirehub/modules": "workspace:*",
     "@wirehub/render-svg": "workspace:*",
-    "qrcode-generator": "1.4.4"
+    "qrcode-generator": "2.0.4"
   },
   "devDependencies": {
-    "@types/node": "26.1.2",
+    "@types/node": "26.6.12",
     "bil-lbx": "0.3.1",
     "typescript": "7.0.2",
     "vitest": "4.1.12"
